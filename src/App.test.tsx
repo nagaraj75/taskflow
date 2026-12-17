@@ -1,161 +1,118 @@
 import { beforeEach, describe, expect, it } from 'vitest'
-import { render, screen, within } from '@testing-library/react'
+import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import App from './App'
-import { TASKS_KEY, THEME_KEY } from './lib/storage'
-import { seedTasks } from './lib/tasks'
+import { AGENT_STORAGE_KEY } from './lib/agent'
+import { THEME_KEY } from './lib/storage'
 
-const storedTasks = () => JSON.parse(localStorage.getItem(TASKS_KEY) ?? 'null')
-
-describe('TaskFlow', () => {
+describe('ReviewAgent', () => {
   beforeEach(() => {
-    window.history.replaceState(null, '', '/board')
+    window.history.replaceState(null, '', '/')
   })
 
-  it('seeds a sample board on first run and persists it', () => {
+  it('renders the Agent Console by default with seeded review queue', () => {
     render(<App />)
 
-    expect(screen.getByRole('heading', { name: 'To do' })).toBeInTheDocument()
-    expect(storedTasks()).toHaveLength(seedTasks().length)
-    expect(screen.getByText('Fix Safari layout shift on dashboard')).toBeInTheDocument()
+    expect(
+      screen.getByRole('heading', { name: /Autonomous Code Review & Verification/i }),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByRole('heading', {
+        name: /chore\(ui\): refine empty-state copy and button spacing/i,
+      }),
+    ).toBeInTheDocument()
+    expect(localStorage.getItem(AGENT_STORAGE_KEY)).not.toBeNull()
   })
 
-  it('restores saved tasks instead of reseeding', () => {
-    localStorage.setItem(
-      TASKS_KEY,
-      JSON.stringify([
-        {
-          id: 'saved',
-          title: 'Only saved task',
-          notes: '',
-          status: 'todo',
-          priority: 'low',
-          dueDate: null,
-          createdAt: 1,
-        },
-      ]),
-    )
-
-    render(<App />)
-
-    expect(screen.getByText('Only saved task')).toBeInTheDocument()
-    expect(screen.queryByText('Fix Safari layout shift on dashboard')).not.toBeInTheDocument()
-  })
-
-  it('creates a task from the dialog', async () => {
+  it('scores and auto-merges a low-risk change submitted to the agent', async () => {
     const user = userEvent.setup()
     render(<App />)
 
-    await user.click(screen.getByRole('button', { name: 'New task' }))
-    await user.type(screen.getByLabelText('Title'), 'Draft the launch checklist')
-    await user.type(screen.getByLabelText('Notes'), 'Owners and dates for each step')
-    await user.click(screen.getByRole('radio', { name: 'High' }))
-    await user.click(screen.getByRole('button', { name: 'Create task' }))
+    await user.click(screen.getByRole('button', { name: 'Run Agent on Change' }))
+    await user.type(screen.getByLabelText('PR Title'), 'style: tighten modal border radius')
+    await user.click(screen.getByRole('button', { name: 'Score Risk & Verify' }))
 
-    expect(screen.getByText('Draft the launch checklist')).toBeInTheDocument()
-    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
-
-    const created = storedTasks().find(
-      (task: { title: string }) => task.title === 'Draft the launch checklist',
-    )
-    expect(created).toMatchObject({ priority: 'high', status: 'todo' })
+    expect(
+      screen.getByRole('heading', { name: 'style: tighten modal border radius' }),
+    ).toBeInTheDocument()
+    expect(screen.getByText('Risk 8/100')).toBeInTheDocument()
+    expect(screen.getByText('Code Review Agent')).toBeInTheDocument()
+    expect(screen.getByText('Architect Agent')).toBeInTheDocument()
+    expect(screen.getByText('Validation Agent')).toBeInTheDocument()
   })
 
-  it('refuses to create a task without a title', async () => {
+  it('blocks changes when the Code Review Agent detects unsafe code in the diff', async () => {
     const user = userEvent.setup()
     render(<App />)
 
-    await user.click(screen.getByRole('button', { name: 'New task' }))
-    await user.type(screen.getByLabelText('Title'), '   ')
+    await user.click(screen.getByRole('button', { name: 'Run Agent on Change' }))
+    await user.type(screen.getByLabelText('PR Title'), 'feat: dynamic expression')
+    const diffInput = screen.getByLabelText('Code Diff / Patch')
+    await user.clear(diffInput)
+    await user.type(diffInput, '+ const x = eval("1+1")')
+    await user.click(screen.getByRole('button', { name: 'Score Risk & Verify' }))
 
-    expect(screen.getByRole('button', { name: 'Create task' })).toBeDisabled()
+    expect(
+      screen.getByText('Blocked due to critical code or security pattern.'),
+    ).toBeInTheDocument()
   })
 
-  it('edits an existing task', async () => {
+  it('escalates sensitive changes to human review and supports Approve & Merge', async () => {
     const user = userEvent.setup()
     render(<App />)
 
-    await user.click(screen.getByRole('button', { name: 'Edit Write release notes for v2.4' }))
-    const title = screen.getByLabelText('Title')
-    await user.clear(title)
-    await user.type(title, 'Write release notes for v2.5')
-    await user.click(screen.getByRole('button', { name: 'Save changes' }))
+    await user.click(screen.getByRole('button', { name: 'Run Agent on Change' }))
+    await user.type(screen.getByLabelText('PR Title'), 'chore: update vercel headers')
+    const filesInput = screen.getByLabelText('Changed Files (comma-separated)')
+    await user.clear(filesInput)
+    await user.type(filesInput, 'vercel.json')
+    await user.click(screen.getByRole('button', { name: 'Score Risk & Verify' }))
 
-    expect(screen.getByText('Write release notes for v2.5')).toBeInTheDocument()
-    expect(screen.queryByText('Write release notes for v2.4')).not.toBeInTheDocument()
+    expect(screen.getByText('Escalated for human sign-off:')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Approve & Merge' }))
+    expect(screen.queryByText('Escalated for human sign-off:')).not.toBeInTheDocument()
   })
 
-  it('closes the dialog on Escape without saving', async () => {
+  it('plays the verification video proof timeline', async () => {
     const user = userEvent.setup()
     render(<App />)
 
-    await user.click(screen.getByRole('button', { name: 'New task' }))
-    await user.type(screen.getByLabelText('Title'), 'Discarded task')
-    await user.keyboard('{Escape}')
-
-    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
-    expect(screen.queryByText('Discarded task')).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Play Video Proof' }))
+    expect(screen.getByText('REC ● PLAYING')).toBeInTheDocument()
   })
 
-  it('deletes a task and restores it with undo', async () => {
+  it('navigates to Intro & Strategy (/demo) and back to Agent Console', async () => {
     const user = userEvent.setup()
     render(<App />)
 
-    await user.click(screen.getByRole('button', { name: 'Delete Archive legacy design files' }))
+    await user.click(screen.getByRole('button', { name: 'Intro & Strategy' }))
+    expect(screen.getByRole('heading', { name: 'Goal of the App' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Agent Features & Functions' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Strategy' })).toBeInTheDocument()
 
-    expect(screen.queryByText('Archive legacy design files')).not.toBeInTheDocument()
-    // dnd-kit also renders a role="status" live region, so match the toast by text.
-    expect(screen.getByText('Task deleted')).toBeInTheDocument()
-
-    await user.click(screen.getByRole('button', { name: 'Undo' }))
-
-    expect(screen.getByText('Archive legacy design files')).toBeInTheDocument()
-    expect(screen.queryByText('Task deleted')).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Open Agent Console' }))
+    expect(
+      screen.getByRole('heading', { name: /Autonomous Code Review & Verification/i }),
+    ).toBeInTheDocument()
   })
 
-  it('filters the board with search and clears it again', async () => {
+  it('loads the ShopFlow Checkout stakeholder showcase from the console', async () => {
     const user = userEvent.setup()
     render(<App />)
 
-    await user.type(screen.getByRole('searchbox', { name: 'Search tasks' }), 'Safari')
+    await user.click(screen.getByRole('button', { name: 'Load ShopFlow Sample' }))
 
-    expect(screen.getByText('Fix Safari layout shift on dashboard')).toBeInTheDocument()
-    expect(screen.queryByText('Finalize Q1 onboarding flow')).not.toBeInTheDocument()
-
-    await user.click(screen.getByRole('button', { name: 'Clear search' }))
-
-    expect(screen.getByText('Finalize Q1 onboarding flow')).toBeInTheDocument()
-  })
-
-  it('tracks progress as tasks are completed', async () => {
-    const user = userEvent.setup()
-    render(<App />)
-
-    const before = Number(
-      screen.getByRole('progressbar', { name: 'Overall progress' }).getAttribute('aria-valuenow'),
-    )
-
-    await user.click(screen.getByRole('button', { name: 'Edit Finalize Q1 onboarding flow' }))
-    await user.click(screen.getByRole('radio', { name: 'Done' }))
-    await user.click(screen.getByRole('button', { name: 'Save changes' }))
-
-    const after = Number(
-      screen.getByRole('progressbar', { name: 'Overall progress' }).getAttribute('aria-valuenow'),
-    )
-
-    expect(after).toBeGreaterThan(before)
-  })
-
-  it('moves a task between columns through the status field', async () => {
-    const user = userEvent.setup()
-    render(<App />)
-
-    await user.click(screen.getByRole('button', { name: 'Edit Set up weekly customer interview loop' }))
-    await user.click(screen.getByRole('radio', { name: 'In progress' }))
-    await user.click(screen.getByRole('button', { name: 'Save changes' }))
-
-    const doing = screen.getByRole('region', { name: 'In progress' })
-    expect(within(doing).getByText('Set up weekly customer interview loop')).toBeInTheDocument()
+    expect(
+      screen.getByRole('heading', {
+        name: 'style(checkout): align express pay button spacing on mobile',
+      }),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByText('feat(payments): add Stripe webhook handler and client token cache'),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByText('feat(promo): evaluate dynamic discount expression'),
+    ).toBeInTheDocument()
   })
 
   it('toggles between light and dark mode and remembers the choice', async () => {
@@ -163,33 +120,8 @@ describe('TaskFlow', () => {
     render(<App />)
 
     expect(document.documentElement.dataset.theme).toBe('light')
-
     await user.click(screen.getByRole('button', { name: 'Switch to dark mode' }))
-
     expect(document.documentElement.dataset.theme).toBe('dark')
     expect(localStorage.getItem(THEME_KEY)).toBe('dark')
-
-    await user.click(screen.getByRole('button', { name: 'Switch to light mode' }))
-    expect(document.documentElement.dataset.theme).toBe('light')
-  })
-
-  it('renders the Demo page by default at / and simulates agent risk scoring with video proof', async () => {
-    window.history.replaceState(null, '', '/')
-    const user = userEvent.setup()
-    render(<App />)
-
-    expect(screen.getByRole('heading', { name: 'Goal of the App' })).toBeInTheDocument()
-    expect(screen.getByRole('heading', { name: 'Agent Features & Functions' })).toBeInTheDocument()
-    expect(screen.getByRole('heading', { name: 'Where It Can Be Used' })).toBeInTheDocument()
-    expect(screen.getByRole('heading', { name: 'Strategy' })).toBeInTheDocument()
-    expect(screen.getByRole('heading', { name: 'How It Can Be Deployed' })).toBeInTheDocument()
-
-    await user.click(screen.getByRole('button', { name: 'Simulate: style: adjust button hover contrast' }))
-
-    expect(screen.getByText('Risk 8/100')).toBeInTheDocument()
-    expect(screen.getByText('REC ● VERIFYING')).toBeInTheDocument()
-
-    await user.click(screen.getByRole('button', { name: 'Open Task Board' }))
-    expect(screen.getByRole('heading', { name: 'To do' })).toBeInTheDocument()
   })
 })

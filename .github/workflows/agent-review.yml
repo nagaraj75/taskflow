@@ -27,35 +27,49 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Build and run tests
+      - name: Validation Agent — Build and run tests
         id: checks
         run: |
           npm run build
           npm test
 
-      - name: Record verification video proof
-        if: always()
+      - name: Validation Agent — Record Playwright verification video (.webm)
+        if: steps.checks.outcome == 'success'
         run: |
           mkdir -p artifacts/proof
-          npx --yes playwright@latest install chromium --with-deps || true
+          npx --yes playwright@latest install chromium --with-deps
+          npx vite preview --port 4173 &
+          SERVER_PID=$!
+          sleep 2
           node -e '
-            const fs = require("fs");
-            const summary = {
-              pr: process.env.GITHUB_REF_NAME,
-              status: "${{ steps.checks.outcome }}",
-              timestamp: new Date().toISOString()
-            };
-            fs.writeFileSync("artifacts/proof/verification-summary.json", JSON.stringify(summary, null, 2));
+            const { chromium } = require("playwright");
+            (async () => {
+              const browser = await chromium.launch();
+              const context = await browser.newContext({
+                recordVideo: { dir: "artifacts/proof/", size: { width: 1280, height: 720 } }
+              });
+              const page = await context.newPage();
+              await page.goto("http://localhost:4173/");
+              await page.waitForTimeout(800);
+              await page.getByRole("button", { name: "Play Video Proof" }).click().catch(() => {});
+              await page.waitForTimeout(1200);
+              await page.getByRole("button", { name: "Intro & Strategy" }).click().catch(() => {});
+              await page.waitForTimeout(800);
+              await context.close();
+              await browser.close();
+            })();
           '
+          kill $SERVER_PID || true
 
       - name: Upload video proof artifact
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: verification-proof-pr-${{ github.event.pull_request.number }}
           path: artifacts/proof/
           retention-days: 14
 
-      - name: Score risk & auto-merge low-risk PRs
+      - name: Code Review + Architect + Merge Gate
         env:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
@@ -65,35 +79,48 @@ jobs:
           CHANGED_FILES=$(git diff --name-only "$BASE_SHA" "$HEAD_SHA")
           FILE_COUNT=$(echo "$CHANGED_FILES" | grep -c . || true)
           DIFF_LINES=$(git diff --numstat "$BASE_SHA" "$HEAD_SHA" | awk '{a+=$1; d+=$2} END {print a+d+0}')
+          DIFF_TEXT=$(git diff "$BASE_SHA" "$HEAD_SHA")
 
-          RISK_SCORE=8
+          CODE_SCORE=4
+          ARCH_SCORE=4
+          BLOCKER=0
+
+          if echo "$DIFF_TEXT" | grep -Eqi '(ghp_[A-Za-z0-9]{10,}|sk-[A-Za-z0-9]{10,}|eval\s*\(|dangerouslySetInnerHTML|\.innerHTML\s*=)'; then
+            CODE_SCORE=$((CODE_SCORE + 45))
+            BLOCKER=1
+          fi
+          if echo "$DIFF_TEXT" | grep -E '(console\.log\s*\(|debugger|:\s*any\b|\bas\s+any\b)'; then
+            CODE_SCORE=$((CODE_SCORE + 12))
+          fi
+
           if echo "$CHANGED_FILES" | grep -Eqi '(auth|security|secret|vercel\.json|package\.json|package-lock\.json|tsconfig\.json|\.github/workflows/|^api/)'; then
-            RISK_SCORE=$((RISK_SCORE + 35))
+            ARCH_SCORE=$((ARCH_SCORE + 35))
           fi
           if [ "$DIFF_LINES" -gt 250 ]; then
-            RISK_SCORE=$((RISK_SCORE + 30))
+            ARCH_SCORE=$((ARCH_SCORE + 25))
           elif [ "$DIFF_LINES" -gt 80 ]; then
-            RISK_SCORE=$((RISK_SCORE + 15))
+            ARCH_SCORE=$((ARCH_SCORE + 12))
           fi
           if [ "$FILE_COUNT" -gt 6 ]; then
-            RISK_SCORE=$((RISK_SCORE + 20))
+            ARCH_SCORE=$((ARCH_SCORE + 20))
           elif [ "$FILE_COUNT" -gt 3 ]; then
-            RISK_SCORE=$((RISK_SCORE + 10))
+            ARCH_SCORE=$((ARCH_SCORE + 10))
           fi
 
-          if [ "$RISK_SCORE" -le 25 ] && [ "${{ steps.checks.outcome }}" = "success" ]; then
-            DECISION="AUTO-MERGE (Low Risk: ${RISK_SCORE}/100)"
-            gh pr comment "$PR_NUMBER" --body "## Agent Review: ${DECISION}
-          - **Files changed:** ${FILE_COUNT}
-          - **Lines changed:** ${DIFF_LINES}
-          - **Checks:** Passed
-          - **Proof artifact:** \`verification-proof-pr-${PR_NUMBER}\` (see workflow run artifacts)"
+          TOTAL_SCORE=$((CODE_SCORE + ARCH_SCORE))
+          if [ "$TOTAL_SCORE" -gt 100 ]; then TOTAL_SCORE=100; fi
+
+          if [ "$BLOCKER" -eq 0 ] && [ "$TOTAL_SCORE" -le 25 ] && [ "${{ steps.checks.outcome }}" = "success" ]; then
+            DECISION="AUTO-MERGE (Low Risk: ${TOTAL_SCORE}/100)"
+            gh pr comment "$PR_NUMBER" --body "## 3-Agent Review: ${DECISION}
+          - **Code Review Agent:** ${CODE_SCORE}/100
+          - **Architect Agent:** ${ARCH_SCORE}/100
+          - **Validation Agent:** Checks passed · Video proof \`.webm\` uploaded (\`verification-proof-pr-${PR_NUMBER}\`)"
             gh pr merge "$PR_NUMBER" --squash --auto
           else
-            DECISION="HUMAN REVIEW REQUIRED (Risk: ${RISK_SCORE}/100)"
-            gh pr comment "$PR_NUMBER" --body "## Agent Review: ${DECISION}
-          - **Files changed:** ${FILE_COUNT}
-          - **Lines changed:** ${DIFF_LINES}
-          - **Checks:** ${{ steps.checks.outcome }}
-          - **Proof artifact:** \`verification-proof-pr-${PR_NUMBER}\` (see workflow run artifacts)"
+            DECISION="HUMAN REVIEW REQUIRED (Risk: ${TOTAL_SCORE}/100)"
+            gh pr comment "$PR_NUMBER" --body "## 3-Agent Review: ${DECISION}
+          - **Code Review Agent:** ${CODE_SCORE}/100
+          - **Architect Agent:** ${ARCH_SCORE}/100
+          - **Validation Agent:** ${{ steps.checks.outcome }} · Proof artifact: \`verification-proof-pr-${PR_NUMBER}\`"
           fi

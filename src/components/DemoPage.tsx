@@ -8,6 +8,7 @@ import {
 
 interface DemoPageProps {
   onOpenBoard: () => void
+  onLaunchShowcase: () => void
 }
 
 const SAMPLE_SCENARIOS: AgentChangeInput[] = [
@@ -21,6 +22,7 @@ const SAMPLE_SCENARIOS: AgentChangeInput[] = [
     deletions: 4,
     testsPassed: true,
     buildPassed: true,
+    diff: '+ .button:hover { opacity: 0.92; }',
     summary: 'Small CSS-only change with passing build and tests.',
   },
   {
@@ -33,42 +35,44 @@ const SAMPLE_SCENARIOS: AgentChangeInput[] = [
     deletions: 22,
     testsPassed: true,
     buildPassed: true,
-    summary: 'Touches deployment configuration and API routes.',
+    diff: '+ const token: any = req.headers.authorization',
+    summary: 'Touches deployment config, API routes, and uses `any`.',
   },
   {
     id: 'sim-fail',
-    title: 'fix: refactor storage serializer',
+    title: 'fix: dynamic template evaluation',
     author: 'review-agent[bot]',
-    branch: 'agent/storage-refactor',
-    files: ['src/lib/storage.ts', 'src/lib/storage.test.ts'],
-    additions: 48,
-    deletions: 30,
-    testsPassed: false,
+    branch: 'agent/unsafe-eval',
+    files: ['src/lib/storage.ts'],
+    additions: 18,
+    deletions: 6,
+    testsPassed: true,
     buildPassed: true,
-    summary: 'Unit test suite reported a regression in storage migration.',
+    diff: '+ return eval(rawPayload)',
+    summary: 'Code Review Agent blocks unsafe eval() pattern immediately.',
   },
 ]
 
 const FEATURES = [
   {
-    title: 'Deterministic Risk Scoring',
+    title: 'Code Review Agent',
     description:
-      'Scores every agent change (0–100) using diff size, file blast radius, sensitive paths, and CI check outcomes.',
+      'Inspects diffs for hardcoded secrets, eval/HTML injection, TypeScript `any` escapes, debug leftovers, and missing tests.',
   },
   {
-    title: 'Autonomous Low-Risk Merging',
+    title: 'Architect Agent',
     description:
-      'Changes scoring <= 25 with passing build and tests are merged automatically without blocking a human.',
+      'Detects sensitive config/API paths, UI-to-storage/network boundary leaks, and cross-module blast radius.',
   },
   {
-    title: 'Video Proof Attachment',
+    title: 'Validation Agent & Auto-Merge',
     description:
-      'Every verified change records a browser walkthrough clip and verification timeline attached to the PR.',
+      'Runs build and test checks, enforces the fail-closed gate, and auto-merges low-risk changes (<= 25/100) with zero blockers.',
   },
   {
-    title: 'Fail-Closed Human Escalation',
+    title: 'Playwright Video Proof',
     description:
-      'Any failing check or sensitive path (auth, config, workflows) blocks auto-merge and flags a human reviewer.',
+      'Records a headless Chromium .webm walkthrough in CI and attaches the verification timeline to every PR.',
   },
 ]
 
@@ -94,18 +98,18 @@ const USE_CASES = [
 const STRATEGY_STEPS = [
   {
     step: '01',
-    title: 'Score Every Change',
-    description: 'Compute transparent risk factors before any merge decision is made.',
+    title: 'Orthogonal 3-Agent Review',
+    description: 'Code Review, Architect, and Validation agents each audit independent risk dimensions.',
   },
   {
     step: '02',
     title: 'Verify With Video Proof',
-    description: 'Run production build + tests and capture a Playwright verification recording as evidence.',
+    description: 'Run production build + tests and record a Playwright .webm walkthrough as auditable evidence.',
   },
   {
     step: '03',
-    title: 'Auto-Merge Low Risk Only',
-    description: 'Merge low-risk passing updates autonomously; escalate medium/high risk or failures to humans.',
+    title: 'Fail-Closed Auto-Merge',
+    description: 'Auto-merge only when risk <= 25, checks pass, and zero blockers exist; escalate everything else.',
   },
 ]
 
@@ -124,7 +128,7 @@ const DEPLOY_STEPS = [
   },
 ]
 
-export function DemoPage({ onOpenBoard }: DemoPageProps) {
+export function DemoPage({ onOpenBoard, onLaunchShowcase }: DemoPageProps) {
   const [changes, setChanges] = useState<AgentChange[]>(() => seedAgentChanges())
   const [selectedChangeId, setSelectedChangeId] = useState<string>(() => seedAgentChanges()[0].id)
   const [playingProof, setPlayingProof] = useState(false)
@@ -152,11 +156,14 @@ export function DemoPage({ onOpenBoard }: DemoPageProps) {
           low-risk updates on its own.
         </p>
         <div className="demo-hero-actions">
-          <a href="#agent-simulator" className="button button-primary">
+          <button type="button" className="button button-primary" onClick={onLaunchShowcase}>
+            Launch ShopFlow Showcase
+          </button>
+          <a href="#agent-simulator" className="button button-secondary">
             Try Agent Simulator
           </a>
           <button type="button" className="button button-secondary" onClick={onOpenBoard}>
-            Open Task Board
+            Open Agent Console
           </button>
         </div>
       </section>
@@ -255,6 +262,24 @@ export function DemoPage({ onOpenBoard }: DemoPageProps) {
               </div>
 
               <p className="agent-summary">{selected.summary}</p>
+
+              <div className="agent-stages" aria-label="3-agent pipeline breakdown">
+                {[
+                  selected.review.stages.codeReview,
+                  selected.review.stages.architect,
+                  selected.review.stages.validation,
+                ].map((stage) => (
+                  <div key={stage.agent} className={`agent-stage-card agent-stage-${stage.status}`}>
+                    <div className="agent-stage-head">
+                      <span className="agent-stage-name">{stage.label}</span>
+                      <span className={`agent-stage-badge agent-stage-badge-${stage.status}`}>
+                        {stage.status.toUpperCase()} · {stage.score}
+                      </span>
+                    </div>
+                    <p className="agent-stage-summary">{stage.summary}</p>
+                  </div>
+                ))}
+              </div>
 
               <div className="agent-factors">
                 <h4>Risk Factors</h4>

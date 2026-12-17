@@ -1,0 +1,433 @@
+import { useMemo, useState, type FormEvent } from 'react'
+import {
+  evaluateAgentChange,
+  type AgentChange,
+  type AgentChangeInput,
+  type AgentStatus,
+} from '../lib/agent'
+import { IconClose, IconPlus, IconSearch } from './icons'
+import { VideoProofPlayer } from './VideoProofPlayer'
+
+interface AgentConsoleProps {
+  changes: AgentChange[]
+  onAddChange: (change: AgentChange) => void
+  onResolveChange: (id: string, nextStatus: 'auto-merged' | 'rejected') => void
+  onLoadShowcase: () => void
+}
+
+type StatusFilter = 'all' | AgentStatus
+
+const DEFAULT_FORM: Omit<AgentChangeInput, 'id' | 'author'> = {
+  title: '',
+  branch: 'agent/fix-spacing',
+  files: ['src/styles.css'],
+  additions: 12,
+  deletions: 4,
+  testsPassed: true,
+  buildPassed: true,
+  summary: '',
+}
+
+export function AgentConsole({
+  changes,
+  onAddChange,
+  onResolveChange,
+  onLoadShowcase,
+}: AgentConsoleProps) {
+  const [selectedId, setSelectedId] = useState<string>(changes[0]?.id ?? '')
+  const [filter, setFilter] = useState<StatusFilter>('all')
+  const [query, setQuery] = useState('')
+  const [showForm, setShowForm] = useState(false)
+
+  const [title, setTitle] = useState(DEFAULT_FORM.title)
+  const [branch, setBranch] = useState(DEFAULT_FORM.branch)
+  const [filesText, setFilesText] = useState(DEFAULT_FORM.files.join(', '))
+  const [additions, setAdditions] = useState(String(DEFAULT_FORM.additions))
+  const [deletions, setDeletions] = useState(String(DEFAULT_FORM.deletions))
+  const [buildPassed, setBuildPassed] = useState(true)
+  const [testsPassed, setTestsPassed] = useState(true)
+  const [diffText, setDiffText] = useState('+ .button { border-radius: 10px; }')
+  const [summary, setSummary] = useState('')
+
+  const stats = useMemo(() => {
+    const total = changes.length
+    const autoMerged = changes.filter((c) => c.status === 'auto-merged').length
+    const awaitingHuman = changes.filter((c) => c.status === 'awaiting-human').length
+    const rejected = changes.filter((c) => c.status === 'rejected').length
+    const autoRate = total > 0 ? Math.round((autoMerged / total) * 100) : 0
+    return { total, autoMerged, awaitingHuman, rejected, autoRate }
+  }, [changes])
+
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase()
+    return changes.filter((change) => {
+      if (filter !== 'all' && change.status !== filter) return false
+      if (!q) return true
+      return (
+        change.title.toLowerCase().includes(q) ||
+        change.branch.toLowerCase().includes(q) ||
+        change.files.some((f) => f.toLowerCase().includes(q))
+      )
+    })
+  }, [changes, filter, query])
+
+  const selected =
+    filtered.find((c) => c.id === selectedId) ??
+    filtered[0] ??
+    changes.find((c) => c.id === selectedId) ??
+    changes[0]
+
+  function handleSubmit(event: FormEvent) {
+    event.preventDefault()
+    const trimmedTitle = title.trim()
+    if (!trimmedTitle) return
+
+    const files = filesText
+      .split(',')
+      .map((f) => f.trim())
+      .filter(Boolean)
+
+    const evaluated = evaluateAgentChange({
+      id: `pr-${Date.now()}`,
+      title: trimmedTitle,
+      author: 'review-agent[bot]',
+      branch: branch.trim() || 'agent/update',
+      files: files.length > 0 ? files : ['src/App.tsx'],
+      additions: Math.max(0, Number(additions) || 0),
+      deletions: Math.max(0, Number(deletions) || 0),
+      testsPassed,
+      buildPassed,
+      diff: diffText,
+      summary:
+        summary.trim() ||
+        'Evaluated by Code Review, Architect, and Validation agents with video proof.',
+    })
+
+    onAddChange(evaluated)
+    setSelectedId(evaluated.id)
+    setShowForm(false)
+    setTitle('')
+    setSummary('')
+    setDiffText('+ .button { border-radius: 10px; }')
+  }
+
+  return (
+    <div className="agent-console">
+      <section className="summary" aria-label="Agent metrics">
+        <div className="summary-copy">
+          <h1>Autonomous Code Review &amp; Verification</h1>
+          <p>
+            <strong>{stats.autoMerged}</strong> auto-merged ·{' '}
+            <strong>{stats.awaitingHuman}</strong> awaiting human ·{' '}
+            <strong>{stats.rejected}</strong> blocked
+          </p>
+        </div>
+
+        <div className="summary-actions">
+          <div className="summary-progress">
+            <div
+              className="progress"
+              role="progressbar"
+              aria-label="Autonomous merge rate"
+              aria-valuenow={stats.autoRate}
+              aria-valuemin={0}
+              aria-valuemax={100}
+            >
+              <div className="progress-fill" style={{ width: `${stats.autoRate}%` }} />
+            </div>
+            <span className="progress-value">{stats.autoRate}% auto</span>
+          </div>
+          <button
+            type="button"
+            className="button button-secondary"
+            onClick={() => {
+              onLoadShowcase()
+              setFilter('all')
+              setQuery('')
+            }}
+          >
+            Load ShopFlow Sample
+          </button>
+          <button
+            type="button"
+            className="button button-primary"
+            onClick={() => setShowForm((prev) => !prev)}
+          >
+            <IconPlus />
+            {showForm ? 'Close Form' : 'Run Agent on Change'}
+          </button>
+        </div>
+      </section>
+
+      {showForm && (
+        <form className="agent-form" onSubmit={handleSubmit} aria-label="Submit change to agent">
+          <div className="agent-form-head">
+            <h2>Evaluate New Agent Change</h2>
+            <p>
+              Low-risk changes (&le; 25/100) with passing build &amp; tests auto-merge with video
+              proof.
+            </p>
+          </div>
+
+          <div className="agent-form-grid">
+            <label className="agent-field">
+              <span>PR Title</span>
+              <input
+                type="text"
+                required
+                placeholder="e.g. style: refine button spacing"
+                value={title}
+                onChange={(e) => setTitle(e.target.value)}
+              />
+            </label>
+
+            <label className="agent-field">
+              <span>Branch</span>
+              <input
+                type="text"
+                value={branch}
+                onChange={(e) => setBranch(e.target.value)}
+              />
+            </label>
+
+            <label className="agent-field agent-field-wide">
+              <span>Changed Files (comma-separated)</span>
+              <input
+                type="text"
+                value={filesText}
+                onChange={(e) => setFilesText(e.target.value)}
+              />
+            </label>
+
+            <label className="agent-field">
+              <span>Lines Added</span>
+              <input
+                type="number"
+                min={0}
+                value={additions}
+                onChange={(e) => setAdditions(e.target.value)}
+              />
+            </label>
+
+            <label className="agent-field">
+              <span>Lines Deleted</span>
+              <input
+                type="number"
+                min={0}
+                value={deletions}
+                onChange={(e) => setDeletions(e.target.value)}
+              />
+            </label>
+
+            <label className="agent-field agent-field-wide">
+              <span>Code Diff / Patch</span>
+              <textarea
+                rows={3}
+                placeholder="Paste diff lines (e.g. + const x: any = data)"
+                value={diffText}
+                onChange={(e) => setDiffText(e.target.value)}
+              />
+            </label>
+
+            <label className="agent-field agent-field-wide">
+              <span>Change Summary</span>
+              <input
+                type="text"
+                placeholder="Optional context for reviewers"
+                value={summary}
+                onChange={(e) => setSummary(e.target.value)}
+              />
+            </label>
+          </div>
+
+          <div className="agent-form-checks">
+            <label className="agent-check">
+              <input
+                type="checkbox"
+                checked={buildPassed}
+                onChange={(e) => setBuildPassed(e.target.checked)}
+              />
+              <span>Build passed (`npm run build`)</span>
+            </label>
+            <label className="agent-check">
+              <input
+                type="checkbox"
+                checked={testsPassed}
+                onChange={(e) => setTestsPassed(e.target.checked)}
+              />
+              <span>Tests passed (`npm test`)</span>
+            </label>
+          </div>
+
+          <div className="agent-form-actions">
+            <button type="submit" className="button button-primary" disabled={!title.trim()}>
+              Score Risk &amp; Verify
+            </button>
+            <button
+              type="button"
+              className="button button-secondary"
+              onClick={() => setShowForm(false)}
+            >
+              Cancel
+            </button>
+          </div>
+        </form>
+      )}
+
+      <div className="toolbar">
+        <div className="search">
+          <IconSearch className="search-icon" />
+          <input
+            type="search"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="Search PRs, branches, or files…"
+            aria-label="Search agent changes"
+          />
+          {query && (
+            <button
+              type="button"
+              className="search-clear"
+              onClick={() => setQuery('')}
+              aria-label="Clear search"
+            >
+              <IconClose />
+            </button>
+          )}
+        </div>
+
+        <div className="agent-filters" role="group" aria-label="Filter by status">
+          {(
+            [
+              ['all', 'All'],
+              ['auto-merged', 'Auto-merged'],
+              ['awaiting-human', 'Needs human'],
+              ['rejected', 'Blocked'],
+            ] as const
+          ).map(([key, label]) => (
+            <button
+              key={key}
+              type="button"
+              className={`demo-tab ${filter === key ? 'is-active' : ''}`}
+              onClick={() => setFilter(key)}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {selected ? (
+        <div className="agent-workspace">
+          <div className="agent-queue" role="list" aria-label="Agent review queue">
+            {filtered.map((change) => (
+              <button
+                key={change.id}
+                type="button"
+                role="listitem"
+                className={`agent-queue-item ${change.id === selected.id ? 'is-selected' : ''}`}
+                onClick={() => setSelectedId(change.id)}
+              >
+                <div className="agent-queue-top">
+                  <span className="agent-queue-title">{change.title}</span>
+                  <span className={`agent-status agent-status-${change.status}`}>
+                    {change.status === 'auto-merged'
+                      ? 'Auto-merged'
+                      : change.status === 'awaiting-human'
+                        ? 'Needs human'
+                        : 'Blocked'}
+                  </span>
+                </div>
+                <div className="agent-queue-meta">
+                  <span>
+                    Risk: {change.review.score}/100 ({change.review.tier})
+                  </span>
+                  <span>
+                    {change.files.length} file{change.files.length === 1 ? '' : 's'}
+                  </span>
+                </div>
+              </button>
+            ))}
+          </div>
+
+          <div className="agent-detail">
+            <div className="agent-detail-head">
+              <div>
+                <h2>{selected.title}</h2>
+                <p className="agent-branch">
+                  {selected.branch} · +{selected.additions} / -{selected.deletions} ·{' '}
+                  {selected.files.join(', ')}
+                </p>
+              </div>
+              <span className={`agent-score agent-score-${selected.review.tier}`}>
+                Risk {selected.review.score}/100
+              </span>
+            </div>
+
+            <p className="agent-summary">{selected.summary}</p>
+
+            <div className="agent-stages" aria-label="3-agent pipeline breakdown">
+              {[
+                selected.review.stages.codeReview,
+                selected.review.stages.architect,
+                selected.review.stages.validation,
+              ].map((stage) => (
+                <div key={stage.agent} className={`agent-stage-card agent-stage-${stage.status}`}>
+                  <div className="agent-stage-head">
+                    <span className="agent-stage-name">{stage.label}</span>
+                    <span className={`agent-stage-badge agent-stage-badge-${stage.status}`}>
+                      {stage.status.toUpperCase()} · {stage.score}
+                    </span>
+                  </div>
+                  <p className="agent-stage-summary">{stage.summary}</p>
+                </div>
+              ))}
+            </div>
+
+            {selected.status === 'awaiting-human' && (
+              <div className="agent-human-actions">
+                <span>Escalated for human sign-off:</span>
+                <div className="agent-human-buttons">
+                  <button
+                    type="button"
+                    className="button button-primary"
+                    onClick={() => onResolveChange(selected.id, 'auto-merged')}
+                  >
+                    Approve &amp; Merge
+                  </button>
+                  <button
+                    type="button"
+                    className="button button-secondary"
+                    onClick={() => onResolveChange(selected.id, 'rejected')}
+                  >
+                    Reject
+                  </button>
+                </div>
+              </div>
+            )}
+
+            <div className="agent-factors">
+              <h4>Risk Factors</h4>
+              <ul>
+                {selected.review.factors.map((factor) => (
+                  <li key={factor.label}>
+                    <span>
+                      <strong>{factor.label}</strong> — {factor.reason}
+                    </span>
+                    <span className="agent-factor-pts">+{factor.points}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+
+            <VideoProofPlayer change={selected} />
+          </div>
+        </div>
+      ) : (
+        <div className="demo-callout">
+          <p>No agent changes match your current filter.</p>
+        </div>
+      )}
+    </div>
+  )
+}
