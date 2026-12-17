@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it } from 'vitest'
 import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import App from './App'
@@ -8,6 +8,10 @@ import { seedTasks } from './lib/tasks'
 const storedTasks = () => JSON.parse(localStorage.getItem(TASKS_KEY) ?? 'null')
 
 describe('TaskFlow', () => {
+  beforeEach(() => {
+    window.history.replaceState(null, '', '/board')
+  })
+
   it('seeds a sample board on first run and persists it', () => {
     render(<App />)
 
@@ -169,11 +173,10 @@ describe('TaskFlow', () => {
     expect(document.documentElement.dataset.theme).toBe('light')
   })
 
-  it('navigates to the Demo page and adds preset tasks to the board', async () => {
+  it('renders the Demo page by default at / and simulates agent risk scoring with video proof', async () => {
+    window.history.replaceState(null, '', '/')
     const user = userEvent.setup()
     render(<App />)
-
-    await user.click(screen.getByRole('button', { name: 'Demo' }))
 
     expect(screen.getByRole('heading', { name: 'Goal of the App' })).toBeInTheDocument()
     expect(screen.getByRole('heading', { name: 'Agent Features & Functions' })).toBeInTheDocument()
@@ -181,12 +184,12 @@ describe('TaskFlow', () => {
     expect(screen.getByRole('heading', { name: 'Strategy' })).toBeInTheDocument()
     expect(screen.getByRole('heading', { name: 'How It Can Be Deployed' })).toBeInTheDocument()
 
-    await user.click(screen.getByRole('tab', { name: 'Bug Triage Sprint' }))
-    await user.click(screen.getByRole('button', { name: 'Add Tasks to Board' }))
+    await user.click(screen.getByRole('button', { name: 'Simulate: style: adjust button hover contrast' }))
 
-    expect(screen.getByText('Added 2 tasks to your board')).toBeInTheDocument()
+    expect(screen.getByText('Risk 8/100')).toBeInTheDocument()
+    expect(screen.getByText('REC ● VERIFYING')).toBeInTheDocument()
 
-    await user.click(screen.getByRole('button', { name: 'Open Live Board' }))
-    expect(screen.getByText('Verify touch drag activation delay on mobile')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Open Task Board' }))
+    expect(screen.getByRole('heading', { name: 'To do' })).toBeInTheDocument()
   })
 })

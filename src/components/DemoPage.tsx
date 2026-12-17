@@ -1,187 +1,176 @@
 import { useState } from 'react'
-import type { TaskDraft } from '../lib/tasks'
-import { IconPlus } from './icons'
+import {
+  evaluateAgentChange,
+  seedAgentChanges,
+  type AgentChange,
+  type AgentChangeInput,
+} from '../lib/agent'
 
 interface DemoPageProps {
   onOpenBoard: () => void
-  onAddDemoTasks: (drafts: TaskDraft[]) => void
 }
 
-interface AgentPreset {
-  id: string
-  label: string
-  goal: string
-  tasks: TaskDraft[]
-}
-
-const AGENT_PRESETS: AgentPreset[] = [
+const SAMPLE_SCENARIOS: AgentChangeInput[] = [
   {
-    id: 'launch',
-    label: 'Product Launch',
-    goal: 'Prepare TaskFlow v2.5 for public release on Vercel',
-    tasks: [
-      {
-        title: 'Audit production build and bundle size',
-        notes: 'Verify tsc --noEmit and vite build output in dist/',
-        status: 'done',
-        priority: 'medium',
-        dueDate: null,
-      },
-      {
-        title: 'Run end-to-end smoke test on Vercel preview',
-        notes: 'Check drag-and-drop, theme persistence, and /demo route',
-        status: 'doing',
-        priority: 'high',
-        dueDate: null,
-      },
-      {
-        title: 'Publish release announcement and changelog',
-        notes: 'Share live URL and key workflow highlights',
-        status: 'todo',
-        priority: 'low',
-        dueDate: null,
-      },
-    ],
+    id: 'sim-low',
+    title: 'style: adjust button hover contrast',
+    author: 'review-agent[bot]',
+    branch: 'agent/button-contrast',
+    files: ['src/styles.css'],
+    additions: 12,
+    deletions: 4,
+    testsPassed: true,
+    buildPassed: true,
+    summary: 'Small CSS-only change with passing build and tests.',
   },
   {
-    id: 'sprint',
-    label: 'Bug Triage Sprint',
-    goal: 'Stabilize mobile layout and keyboard navigation',
-    tasks: [
-      {
-        title: 'Verify touch drag activation delay on mobile',
-        notes: 'Ensure scrolling the board does not accidentally drag cards',
-        status: 'doing',
-        priority: 'high',
-        dueDate: null,
-      },
-      {
-        title: 'Test keyboard sorting across all three columns',
-        notes: 'Confirm screen reader announcements and focus rings',
-        status: 'todo',
-        priority: 'medium',
-        dueDate: null,
-      },
-    ],
+    id: 'sim-med',
+    title: 'feat: update Vercel routing and API handler',
+    author: 'review-agent[bot]',
+    branch: 'agent/vercel-api-route',
+    files: ['vercel.json', 'api/agent-review.ts', 'src/App.tsx'],
+    additions: 95,
+    deletions: 22,
+    testsPassed: true,
+    buildPassed: true,
+    summary: 'Touches deployment configuration and API routes.',
+  },
+  {
+    id: 'sim-fail',
+    title: 'fix: refactor storage serializer',
+    author: 'review-agent[bot]',
+    branch: 'agent/storage-refactor',
+    files: ['src/lib/storage.ts', 'src/lib/storage.test.ts'],
+    additions: 48,
+    deletions: 30,
+    testsPassed: false,
+    buildPassed: true,
+    summary: 'Unit test suite reported a regression in storage migration.',
   },
 ]
 
 const FEATURES = [
   {
-    title: 'Goal-to-Task Decomposition',
+    title: 'Deterministic Risk Scoring',
     description:
-      'Breaks high-level objectives into concrete, prioritized tasks ready for execution on the board.',
+      'Scores every agent change (0–100) using diff size, file blast radius, sensitive paths, and CI check outcomes.',
   },
   {
-    title: 'Smart Prioritization & Triage',
+    title: 'Autonomous Low-Risk Merging',
     description:
-      'Assigns high, medium, and low priority levels with due dates and overdue alerts to keep focus sharp.',
+      'Changes scoring <= 25 with passing build and tests are merged automatically without blocking a human.',
   },
   {
-    title: 'Drag-and-Drop & Keyboard Control',
+    title: 'Video Proof Attachment',
     description:
-      'Smooth pointer, touch, and keyboard-accessible card movement across To do, In progress, and Done.',
+      'Every verified change records a browser walkthrough clip and verification timeline attached to the PR.',
   },
   {
-    title: 'Local-First Persistence & Undo',
+    title: 'Fail-Closed Human Escalation',
     description:
-      'Saves every change instantly to browser storage with search filtering, theme memory, and delete undo.',
+      'Any failing check or sensitive path (auth, config, workflows) blocks auto-merge and flags a human reviewer.',
   },
 ]
 
 const USE_CASES = [
   {
-    title: 'Engineering & Product Sprints',
-    description: 'Track feature delivery, bug triage, and release checklists without heavy project-tool overhead.',
+    title: 'High-Velocity PR Pipelines',
+    description: 'Eliminate review queues for routine UI polish, copy fixes, and test additions.',
   },
   {
-    title: 'Personal Daily Planning',
-    description: 'Organize deep work, errands, and deadlines in a fast, distraction-free workspace.',
+    title: 'Autonomous Coding Agents',
+    description: 'Give coding agents a safe, auditable guardrail before their branches land on main.',
   },
   {
-    title: 'Launch & Content Workflows',
-    description: 'Coordinate drafts, reviews, and publish dates from initial idea to shipped milestone.',
+    title: 'Auditable Compliance Workflows',
+    description: 'Attach reproducible build logs and video proof artifacts to every merged pull request.',
   },
   {
-    title: 'Demos & Stakeholder Reviews',
-    description: 'Showcase an interactive, zero-login workflow immediately from a single Vercel URL.',
+    title: 'Lean Engineering Teams',
+    description: 'Focus senior engineer attention on high-risk architectural and security changes.',
   },
 ]
 
 const STRATEGY_STEPS = [
   {
     step: '01',
-    title: 'Local-First Speed',
-    description: 'Zero backend latency or sign-up friction — the app loads and persists state immediately.',
+    title: 'Score Every Change',
+    description: 'Compute transparent risk factors before any merge decision is made.',
   },
   {
     step: '02',
-    title: 'Human-in-the-Loop Agent',
-    description: 'The agent structures goals into actionable drafts while you stay in full control of priorities.',
+    title: 'Verify With Video Proof',
+    description: 'Run production build + tests and capture a Playwright verification recording as evidence.',
   },
   {
     step: '03',
-    title: 'Composable Architecture',
-    description: 'Clean React + TypeScript state reducers make it straightforward to plug in APIs or AI endpoints later.',
+    title: 'Auto-Merge Low Risk Only',
+    description: 'Merge low-risk passing updates autonomously; escalate medium/high risk or failures to humans.',
   },
 ]
 
 const DEPLOY_STEPS = [
   {
-    step: '1. Configure',
-    detail: 'Set framework to Vite, build command to npm run build, and output directory to dist in vercel.json.',
+    step: '1. GitHub Actions Agent',
+    detail: 'Enable .github/workflows/agent-review.yml to run checks, record proof, score PRs, and auto-merge low-risk updates.',
   },
   {
-    step: '2. SPA Routing',
-    detail: 'Include a rewrite rule from /(.*) to /index.html so direct visits to /demo resolve cleanly.',
+    step: '2. Vercel Dashboard UI',
+    detail: 'Deploy this Vite + React app on Vercel (Node 22.x) to inspect agent decisions, risk factors, and video proof.',
   },
   {
-    step: '3. Ship',
-    detail: 'Push to GitHub (or run vercel --prod) to trigger an automated Node 22.x build and global edge deploy.',
+    step: '3. Branch Protection',
+    detail: 'Allow the GitHub Actions bot to squash-merge low-risk PRs while requiring human approval for high-risk paths.',
   },
 ]
 
-export function DemoPage({ onOpenBoard, onAddDemoTasks }: DemoPageProps) {
-  const [selectedId, setSelectedId] = useState<string>(AGENT_PRESETS[0].id)
-  const [addedNotice, setAddedNotice] = useState<string | null>(null)
+export function DemoPage({ onOpenBoard }: DemoPageProps) {
+  const [changes, setChanges] = useState<AgentChange[]>(() => seedAgentChanges())
+  const [selectedChangeId, setSelectedChangeId] = useState<string>(() => seedAgentChanges()[0].id)
+  const [playingProof, setPlayingProof] = useState(false)
 
-  const preset = AGENT_PRESETS.find((item) => item.id === selectedId) ?? AGENT_PRESETS[0]
+  const selected = changes.find((c) => c.id === selectedChangeId) ?? changes[0]
 
-  function handleApplyPreset() {
-    onAddDemoTasks(preset.tasks)
-    setAddedNotice(`Added ${preset.tasks.length} tasks to your board`)
+  function handleRunSimulation(scenario: AgentChangeInput) {
+    const evaluated = evaluateAgentChange(
+      { ...scenario, id: `${scenario.id}-${Date.now()}` },
+      Date.now(),
+    )
+    setChanges((prev) => [evaluated, ...prev])
+    setSelectedChangeId(evaluated.id)
+    setPlayingProof(true)
   }
 
   return (
     <div className="demo-page">
       <section className="demo-hero" aria-labelledby="demo-hero-title">
-        <span className="demo-badge">Introduction &amp; Product Demo</span>
-        <h1 id="demo-hero-title">From high-level goals to structured execution</h1>
+        <span className="demo-badge">Autonomous Code Review &amp; Verification Agent</span>
+        <h1 id="demo-hero-title">Score risk, attach video proof, and auto-merge low-risk changes</h1>
         <p className="demo-lead">
-          TaskFlow combines a fast, local-first Kanban board with an agentic workflow model. Its goal
-          is simple: help individuals and teams turn raw objectives into prioritized, trackable work
-          with zero setup friction.
+          Every agent change shouldn&apos;t wait for a human. This agent evaluates each pull request
+          for operational risk, runs build and test verification, records video proof, and merges
+          low-risk updates on its own.
         </p>
         <div className="demo-hero-actions">
-          <button type="button" className="button button-primary" onClick={onOpenBoard}>
-            Open Live Board
-          </button>
-          <a href="#demo-deploy" className="button button-secondary">
-            Deployment Guide
+          <a href="#agent-simulator" className="button button-primary">
+            Try Agent Simulator
           </a>
+          <button type="button" className="button button-secondary" onClick={onOpenBoard}>
+            Open Task Board
+          </button>
         </div>
       </section>
 
       <section className="demo-section" aria-labelledby="demo-goal-title">
         <div className="demo-section-head">
           <h2 id="demo-goal-title">Goal of the App</h2>
-          <p>Why TaskFlow exists and what problem it solves.</p>
+          <p>Why this agent exists and what bottleneck it removes.</p>
         </div>
         <div className="demo-callout">
           <p>
-            Most task managers force you through accounts, workspaces, and slow sync before you can
-            capture a single idea. TaskFlow&apos;s goal is to deliver an instant, calm execution
-            surface where agent-assisted planning and manual drag-and-drop control work side by side.
+            Human reviewers spend too much time rubber-stamping safe, routine agent updates. The goal
+            of this app is to automate trust: score every change for risk, merge low-risk passing
+            updates autonomously, and attach video proof so reviewers only step in when risk is real.
           </p>
         </div>
       </section>
@@ -189,7 +178,7 @@ export function DemoPage({ onOpenBoard, onAddDemoTasks }: DemoPageProps) {
       <section className="demo-section" aria-labelledby="demo-features-title">
         <div className="demo-section-head">
           <h2 id="demo-features-title">Agent Features &amp; Functions</h2>
-          <p>Core capabilities powering planning, prioritization, and execution.</p>
+          <p>How the agent evaluates, verifies, and merges code changes.</p>
         </div>
         <div className="demo-grid">
           {FEATURES.map((feature) => (
@@ -201,56 +190,109 @@ export function DemoPage({ onOpenBoard, onAddDemoTasks }: DemoPageProps) {
         </div>
       </section>
 
-      <section className="demo-section" aria-labelledby="demo-interactive-title">
+      <section id="agent-simulator" className="demo-section" aria-labelledby="demo-sim-title">
         <div className="demo-section-head">
-          <h2 id="demo-interactive-title">Interactive Agent Breakdown</h2>
-          <p>Select a goal to preview how the agent structures tasks, then send them to your board.</p>
+          <h2 id="demo-sim-title">Live Agent Review &amp; Video Proof</h2>
+          <p>Simulate an incoming agent PR to inspect its risk score, merge decision, and proof clip.</p>
         </div>
+
         <div className="demo-sandbox">
-          <div className="demo-preset-tabs" role="tablist" aria-label="Agent goal presets">
-            {AGENT_PRESETS.map((item) => (
+          <div className="demo-preset-tabs" role="group" aria-label="Simulate incoming agent PR">
+            {SAMPLE_SCENARIOS.map((scenario) => (
               <button
-                key={item.id}
+                key={scenario.id}
                 type="button"
-                role="tab"
-                aria-selected={item.id === preset.id}
-                className={`demo-tab ${item.id === preset.id ? 'is-active' : ''}`}
-                onClick={() => {
-                  setSelectedId(item.id)
-                  setAddedNotice(null)
-                }}
+                className="demo-tab"
+                onClick={() => handleRunSimulation(scenario)}
               >
-                {item.label}
+                Simulate: {scenario.title}
               </button>
             ))}
           </div>
 
-          <p className="demo-preset-goal">
-            <strong>Goal:</strong> {preset.goal}
-          </p>
+          <div className="agent-workspace">
+            <div className="agent-queue" role="list" aria-label="Agent review queue">
+              {changes.map((change) => (
+                <button
+                  key={change.id}
+                  type="button"
+                  role="listitem"
+                  className={`agent-queue-item ${change.id === selected.id ? 'is-selected' : ''}`}
+                  onClick={() => {
+                    setSelectedChangeId(change.id)
+                    setPlayingProof(false)
+                  }}
+                >
+                  <div className="agent-queue-top">
+                    <span className="agent-queue-title">{change.title}</span>
+                    <span className={`agent-status agent-status-${change.status}`}>
+                      {change.status === 'auto-merged'
+                        ? 'Auto-merged'
+                        : change.status === 'awaiting-human'
+                          ? 'Needs human'
+                          : 'Blocked'}
+                    </span>
+                  </div>
+                  <div className="agent-queue-meta">
+                    <span>Risk: {change.review.score}/100 ({change.review.tier})</span>
+                    <span>{change.files.length} file{change.files.length === 1 ? '' : 's'}</span>
+                  </div>
+                </button>
+              ))}
+            </div>
 
-          <ul className="demo-task-list">
-            {preset.tasks.map((task) => (
-              <li key={task.title} className="demo-task-item">
+            <div className="agent-detail">
+              <div className="agent-detail-head">
                 <div>
-                  <span className="demo-task-title">{task.title}</span>
-                  <span className="demo-task-notes">{task.notes}</span>
+                  <h3>{selected.title}</h3>
+                  <p className="agent-branch">
+                    {selected.branch} · +{selected.additions} / -{selected.deletions}
+                  </p>
                 </div>
-                <span className={`badge badge-${task.priority}`}>{task.priority}</span>
-              </li>
-            ))}
-          </ul>
+                <span className={`agent-score agent-score-${selected.review.tier}`}>
+                  Risk {selected.review.score}/100
+                </span>
+              </div>
 
-          <div className="demo-sandbox-footer">
-            <button type="button" className="button button-primary" onClick={handleApplyPreset}>
-              <IconPlus />
-              Add Tasks to Board
-            </button>
-            {addedNotice && (
-              <span className="demo-notice" role="status">
-                {addedNotice}
-              </span>
-            )}
+              <p className="agent-summary">{selected.summary}</p>
+
+              <div className="agent-factors">
+                <h4>Risk Factors</h4>
+                <ul>
+                  {selected.review.factors.map((factor) => (
+                    <li key={factor.label}>
+                      <span>
+                        <strong>{factor.label}</strong> — {factor.reason}
+                      </span>
+                      <span className="agent-factor-pts">+{factor.points}</span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+
+              <div className="agent-video-box">
+                <div className="agent-video-head">
+                  <h4>Verification Video Proof ({selected.videoProofDuration})</h4>
+                  <button
+                    type="button"
+                    className="button button-secondary"
+                    onClick={() => setPlayingProof((prev) => !prev)}
+                  >
+                    {playingProof ? 'Pause Proof' : 'Play Video Proof'}
+                  </button>
+                </div>
+                <div className={`agent-video-screen ${playingProof ? 'is-playing' : ''}`}>
+                  <div className="agent-video-badge">
+                    {playingProof ? 'REC ● VERIFYING' : 'PROOF READY'}
+                  </div>
+                  <ol className="agent-video-steps">
+                    {selected.videoProofSteps.map((step) => (
+                      <li key={step}>{step}</li>
+                    ))}
+                  </ol>
+                </div>
+              </div>
+            </div>
           </div>
         </div>
       </section>
@@ -258,7 +300,7 @@ export function DemoPage({ onOpenBoard, onAddDemoTasks }: DemoPageProps) {
       <section className="demo-section" aria-labelledby="demo-usecases-title">
         <div className="demo-section-head">
           <h2 id="demo-usecases-title">Where It Can Be Used</h2>
-          <p>Practical environments where TaskFlow fits naturally.</p>
+          <p>Environments where autonomous risk-scored merging delivers immediate leverage.</p>
         </div>
         <div className="demo-grid">
           {USE_CASES.map((item) => (
@@ -273,7 +315,7 @@ export function DemoPage({ onOpenBoard, onAddDemoTasks }: DemoPageProps) {
       <section className="demo-section" aria-labelledby="demo-strategy-title">
         <div className="demo-section-head">
           <h2 id="demo-strategy-title">Strategy</h2>
-          <p>Design principles behind the product and architecture.</p>
+          <p>Safe autonomy through deterministic scoring and verifiable proof.</p>
         </div>
         <div className="demo-grid demo-grid-3">
           {STRATEGY_STEPS.map((item) => (
@@ -289,7 +331,7 @@ export function DemoPage({ onOpenBoard, onAddDemoTasks }: DemoPageProps) {
       <section id="demo-deploy" className="demo-section" aria-labelledby="demo-deploy-title">
         <div className="demo-section-head">
           <h2 id="demo-deploy-title">How It Can Be Deployed</h2>
-          <p>Built as a static Vite SPA ready for Vercel edge hosting.</p>
+          <p>GitHub Actions for PR verification + Vercel for the Agent Dashboard.</p>
         </div>
         <div className="demo-grid demo-grid-3">
           {DEPLOY_STEPS.map((item) => (

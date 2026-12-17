@@ -34,7 +34,7 @@ const COLUMN_PREFIX = 'column:'
 type ViewMode = 'board' | 'demo'
 
 function viewFromPath(pathname: string): ViewMode {
-  return pathname.replace(/\/+$/, '') === '/demo' ? 'demo' : 'board'
+  return pathname.replace(/\/+$/, '') === '/board' ? 'board' : 'demo'
 }
 
 export default function App() {
@@ -66,15 +66,9 @@ export default function App() {
 
   function navigate(next: ViewMode) {
     setView(next)
-    const targetPath = next === 'demo' ? '/demo' : '/'
+    const targetPath = next === 'board' ? '/board' : '/'
     if (window.location.pathname !== targetPath) {
       window.history.pushState(null, '', targetPath)
-    }
-  }
-
-  function handleAddDemoTasks(drafts: TaskDraft[]) {
-    for (const draft of drafts) {
-      dispatch({ type: 'add', task: createTask(draft) })
     }
   }
 
@@ -146,19 +140,19 @@ export default function App() {
           <nav className="app-nav" aria-label="Primary">
             <button
               type="button"
-              className={`nav-link ${view === 'board' ? 'is-active' : ''}`}
-              aria-current={view === 'board' ? 'page' : undefined}
-              onClick={() => navigate('board')}
-            >
-              Board
-            </button>
-            <button
-              type="button"
               className={`nav-link ${view === 'demo' ? 'is-active' : ''}`}
               aria-current={view === 'demo' ? 'page' : undefined}
               onClick={() => navigate('demo')}
             >
               Demo
+            </button>
+            <button
+              type="button"
+              className={`nav-link ${view === 'board' ? 'is-active' : ''}`}
+              aria-current={view === 'board' ? 'page' : undefined}
+              onClick={() => navigate('board')}
+            >
+              Board
             </button>
           </nav>
         </div>
@@ -184,10 +178,7 @@ export default function App() {
 
       <main className="app-main">
         {view === 'demo' ? (
-          <DemoPage
-            onOpenBoard={() => navigate('board')}
-            onAddDemoTasks={handleAddDemoTasks}
-          />
+          <DemoPage onOpenBoard={() => navigate('board')} />
         ) : (
           <>
             <section className="summary" aria-label="Progress">
