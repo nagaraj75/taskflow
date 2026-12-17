@@ -168,4 +168,25 @@ describe('TaskFlow', () => {
     await user.click(screen.getByRole('button', { name: 'Switch to light mode' }))
     expect(document.documentElement.dataset.theme).toBe('light')
   })
+
+  it('navigates to the Demo page and adds preset tasks to the board', async () => {
+    const user = userEvent.setup()
+    render(<App />)
+
+    await user.click(screen.getByRole('button', { name: 'Demo' }))
+
+    expect(screen.getByRole('heading', { name: 'Goal of the App' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Agent Features & Functions' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Where It Can Be Used' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Strategy' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'How It Can Be Deployed' })).toBeInTheDocument()
+
+    await user.click(screen.getByRole('tab', { name: 'Bug Triage Sprint' }))
+    await user.click(screen.getByRole('button', { name: 'Add Tasks to Board' }))
+
+    expect(screen.getByText('Added 2 tasks to your board')).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Open Live Board' }))
+    expect(screen.getByText('Verify touch drag activation delay on mobile')).toBeInTheDocument()
+  })
 })

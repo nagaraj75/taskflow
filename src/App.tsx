@@ -25,13 +25,20 @@ import {
 import { loadTasks, saveTasks } from './lib/storage'
 import { useTheme } from './hooks/useTheme'
 import { Column } from './components/Column'
+import { DemoPage } from './components/DemoPage'
 import { TaskCard } from './components/TaskCard'
 import { TaskDialog } from './components/TaskDialog'
 import { IconClose, IconMoon, IconPlus, IconSearch, IconSun } from './components/icons'
 
 const COLUMN_PREFIX = 'column:'
+type ViewMode = 'board' | 'demo'
+
+function viewFromPath(pathname: string): ViewMode {
+  return pathname.replace(/\/+$/, '') === '/demo' ? 'demo' : 'board'
+}
 
 export default function App() {
+  const [view, setView] = useState<ViewMode>(() => viewFromPath(window.location.pathname))
   const [tasks, dispatch] = useReducer(taskReducer, null, () => loadTasks() ?? seedTasks())
   const [query, setQuery] = useState('')
   const [editing, setEditing] = useState<Task | 'new' | null>(null)
@@ -50,6 +57,26 @@ export default function App() {
   useEffect(() => {
     saveTasks(tasks)
   }, [tasks])
+
+  useEffect(() => {
+    const onPopState = () => setView(viewFromPath(window.location.pathname))
+    window.addEventListener('popstate', onPopState)
+    return () => window.removeEventListener('popstate', onPopState)
+  }, [])
+
+  function navigate(next: ViewMode) {
+    setView(next)
+    const targetPath = next === 'demo' ? '/demo' : '/'
+    if (window.location.pathname !== targetPath) {
+      window.history.pushState(null, '', targetPath)
+    }
+  }
+
+  function handleAddDemoTasks(drafts: TaskDraft[]) {
+    for (const draft of drafts) {
+      dispatch({ type: 'add', task: createTask(draft) })
+    }
+  }
 
   useEffect(() => {
     if (!undo) return
@@ -110,9 +137,30 @@ export default function App() {
   return (
     <div className="app">
       <header className="app-header">
-        <div className="brand">
-          <span className="brand-mark" aria-hidden="true" />
-          <span className="brand-name">TaskFlow</span>
+        <div className="header-left">
+          <div className="brand">
+            <span className="brand-mark" aria-hidden="true" />
+            <span className="brand-name">TaskFlow</span>
+          </div>
+
+          <nav className="app-nav" aria-label="Primary">
+            <button
+              type="button"
+              className={`nav-link ${view === 'board' ? 'is-active' : ''}`}
+              aria-current={view === 'board' ? 'page' : undefined}
+              onClick={() => navigate('board')}
+            >
+              Board
+            </button>
+            <button
+              type="button"
+              className={`nav-link ${view === 'demo' ? 'is-active' : ''}`}
+              aria-current={view === 'demo' ? 'page' : undefined}
+              onClick={() => navigate('demo')}
+            >
+              Demo
+            </button>
+          </nav>
         </div>
 
         <div className="header-actions">
@@ -125,15 +173,24 @@ export default function App() {
           >
             {theme === 'dark' ? <IconSun /> : <IconMoon />}
           </button>
-          <button type="button" className="button button-primary" onClick={() => setEditing('new')}>
-            <IconPlus />
-            New task
-          </button>
+          {view === 'board' && (
+            <button type="button" className="button button-primary" onClick={() => setEditing('new')}>
+              <IconPlus />
+              New task
+            </button>
+          )}
         </div>
       </header>
 
       <main className="app-main">
-        <section className="summary" aria-label="Progress">
+        {view === 'demo' ? (
+          <DemoPage
+            onOpenBoard={() => navigate('board')}
+            onAddDemoTasks={handleAddDemoTasks}
+          />
+        ) : (
+          <>
+            <section className="summary" aria-label="Progress">
           <div className="summary-copy">
             <h1>Your board</h1>
             <p>
@@ -207,6 +264,8 @@ export default function App() {
             {activeTask ? <TaskCard task={activeTask} overlay /> : null}
           </DragOverlay>
         </DndContext>
+          </>
+        )}
       </main>
 
       {editing !== null && (
