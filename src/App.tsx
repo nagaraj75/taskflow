@@ -50,6 +50,7 @@ export default function App() {
           ? {
               ...item,
               status: nextStatus,
+              canaryStatus: nextStatus === 'rejected' && item.status === 'auto-merged' ? 'auto-reverted' : item.canaryStatus,
               mergedAt: nextStatus === 'auto-merged' ? new Date().toISOString() : null,
             }
           : item,

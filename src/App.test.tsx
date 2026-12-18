@@ -121,6 +121,18 @@ describe('ReviewAgent', () => {
     ).toBeInTheDocument()
   })
 
+  it('runs 1-click Quick Run scenarios and interactive Demo policy tuner', async () => {
+    const user = userEvent.setup()
+    render(<App />)
+
+    await user.click(screen.getByRole('button', { name: '+ Scope Creep (Refuted Claim)' }))
+    expect(screen.getByText('REFUTED')).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Intro & Strategy' }))
+    await user.click(screen.getByLabelText('Fail Tests'))
+    expect(screen.getByText(/BLOCKED · Tier 3/i)).toBeInTheDocument()
+  })
+
   it('toggles between light and dark mode and remembers the choice', async () => {
     const user = userEvent.setup()
     render(<App />)

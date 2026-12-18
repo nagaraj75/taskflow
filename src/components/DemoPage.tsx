@@ -1,9 +1,11 @@
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import {
+  applyModuleRiskBudget,
   evaluateAgentChange,
   seedAgentChanges,
   type AgentChange,
   type AgentChangeInput,
+  type TrustLevel,
 } from '../lib/agent'
 import { AuditDetailPanel } from './AuditDetailPanel'
 
@@ -76,7 +78,7 @@ const FEATURES = [
   {
     title: '3-Agent Pipeline + Hard Floors',
     description:
-      'Code Review, Architect, and Validation agents compute a sigmoid risk score capped by deterministic hard floors (auth, payments, secrets, test weakening).',
+      'Code Review, Architect, and Validation agents compute a sigmoid risk score capped by deterministic hard floors (auth, payments, secrets, test weakening, prompt injection).',
   },
   {
     title: 'Claim Ledger (VERIFIED: Re-Verification)',
@@ -84,14 +86,14 @@ const FEATURES = [
       'Extracts every VERIFIED: claim from the author walkthrough and independently confirms or refutes it (refuted claims force floor >= 75).',
   },
   {
-    title: '4-Tier Policy & Trust Ladder',
+    title: '4-Tier Policy, Trust Ladder & Risk Budget',
     description:
-      'Tier 0/1 auto-merges low-risk updates (with canary), while Tier 2/3 escalates to humans; author trust caps autonomy.',
+      'Tier 0/1 auto-merges with canary & auto-revert, capped by author trust level and a 24h module risk budget against salami-slicing.',
   },
   {
-    title: 'SHA-Watermarked Playwright Proof',
+    title: 'SHA-Watermarked Proof & Live GitHub API',
     description:
-      'Records a headless Chromium .webm walkthrough stamped with the head commit SHA and backed by build/test assertions.',
+      'Renders canvas/video proof with commit SHA watermarks, exports Markdown Evidence Packs, and syncs live PRs via /api/prs and /api/merge.',
   },
 ]
 
@@ -135,15 +137,15 @@ const STRATEGY_STEPS = [
 const DEPLOY_STEPS = [
   {
     step: '1. GitHub Actions Agent',
-    detail: 'Enable .github/workflows/agent-review.yml to run checks, record proof, score PRs, and auto-merge low-risk updates.',
+    detail: 'Enable .github/workflows/agent-review.yml to run checks, record SHA-watermarked .webm proof, enforce hard floors, and auto-merge Tier 0/1 PRs.',
   },
   {
-    step: '2. Vercel Dashboard UI',
-    detail: 'Deploy this Vite + React app on Vercel (Node 22.x) to inspect agent decisions, risk factors, and video proof.',
+    step: '2. Vercel Control Plane & API',
+    detail: 'Deploy on Vercel (Node 22.x) to serve the Agent Console and /api/prs + /api/merge serverless routes (set GITHUB_TOKEN for private repos & merges).',
   },
   {
-    step: '3. Branch Protection',
-    detail: 'Allow the GitHub Actions bot to squash-merge low-risk PRs while requiring human approval for high-risk paths.',
+    step: '3. Branch Protection & Canary',
+    detail: 'Allow the GitHub Actions bot to squash-merge low-risk PRs while requiring human sign-off on Tier 2/3 escalations.',
   },
 ]
 
@@ -151,7 +153,39 @@ export function DemoPage({ onOpenBoard, onLaunchShowcase }: DemoPageProps) {
   const [changes, setChanges] = useState<AgentChange[]>(() => seedAgentChanges())
   const [selectedChangeId, setSelectedChangeId] = useState<string>(() => seedAgentChanges()[0].id)
 
-  const selected = changes.find((c) => c.id === selectedChangeId) ?? changes[0]
+  const [tuneTrust, setTuneTrust] = useState<TrustLevel>('silver')
+  const [tuneScopeCreep, setTuneScopeCreep] = useState(false)
+  const [tuneTestsFail, setTuneTestsFail] = useState(false)
+  const [tuneBudgetHit, setTuneBudgetHit] = useState(false)
+
+  const baseSelected = changes.find((c) => c.id === selectedChangeId) ?? changes[0]
+
+  const selected = useMemo(() => {
+    const tweaked = evaluateAgentChange({
+      ...baseSelected,
+      files: tuneScopeCreep
+        ? [...new Set([...baseSelected.files, 'src/App.tsx'])]
+        : baseSelected.files,
+      testsPassed: tuneTestsFail ? false : baseSelected.testsPassed,
+      intent: baseSelected.intent
+        ? { ...baseSelected.intent, authorTrust: tuneTrust }
+        : {
+            goal: baseSelected.title,
+            expectedPaths: baseSelected.files,
+            acceptanceCriteria: ['Build and tests pass'],
+            authorTrust: tuneTrust,
+          },
+    })
+    if (!tuneBudgetHit) return tweaked
+    const fakeHistory = [
+      evaluateAgentChange({ ...baseSelected, id: 'b1', additions: 300, diff: '+ const a: any = 1' }, Date.now() - 1000),
+      evaluateAgentChange({ ...baseSelected, id: 'b2', additions: 300, diff: '+ const b: any = 1' }, Date.now() - 2000),
+      evaluateAgentChange({ ...baseSelected, id: 'b3', additions: 300, diff: '+ const c: any = 1' }, Date.now() - 3000),
+      evaluateAgentChange({ ...baseSelected, id: 'b4', additions: 300, diff: '+ const d: any = 1' }, Date.now() - 4000),
+      evaluateAgentChange({ ...baseSelected, id: 'b5', additions: 300, diff: '+ const e: any = 1' }, Date.now() - 5000),
+    ]
+    return applyModuleRiskBudget(tweaked, fakeHistory, Date.now())
+  }, [baseSelected, tuneBudgetHit, tuneScopeCreep, tuneTestsFail, tuneTrust])
 
   function handleRunSimulation(scenario: AgentChangeInput) {
     const evaluated = evaluateAgentChange(
@@ -232,6 +266,45 @@ export function DemoPage({ onOpenBoard, onLaunchShowcase }: DemoPageProps) {
                 Simulate: {scenario.title}
               </button>
             ))}
+          </div>
+
+          <div className="demo-tuner" aria-label="Interactive policy tuner">
+            <label className="demo-tuner-select">
+              <span>Author Trust</span>
+              <select
+                value={tuneTrust}
+                onChange={(e) => setTuneTrust(e.target.value as TrustLevel)}
+              >
+                <option value="new">new (shadow)</option>
+                <option value="bronze">bronze (Tier 0)</option>
+                <option value="silver">silver (Tier 1)</option>
+                <option value="gold">gold (Tier 1)</option>
+              </select>
+            </label>
+            <label className="agent-check">
+              <input
+                type="checkbox"
+                checked={tuneScopeCreep}
+                onChange={(e) => setTuneScopeCreep(e.target.checked)}
+              />
+              <span>Inject Scope Creep</span>
+            </label>
+            <label className="agent-check">
+              <input
+                type="checkbox"
+                checked={tuneTestsFail}
+                onChange={(e) => setTuneTestsFail(e.target.checked)}
+              />
+              <span>Fail Tests</span>
+            </label>
+            <label className="agent-check">
+              <input
+                type="checkbox"
+                checked={tuneBudgetHit}
+                onChange={(e) => setTuneBudgetHit(e.target.checked)}
+              />
+              <span>Exceed 24h Module Budget</span>
+            </label>
           </div>
 
           <div className="agent-workspace">

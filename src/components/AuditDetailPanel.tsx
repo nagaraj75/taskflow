@@ -121,6 +121,21 @@ export function AuditDetailPanel({ change, onResolveChange }: AuditDetailPanelPr
         ))}
       </div>
 
+      {onResolveChange && change.status === 'auto-merged' && change.canaryStatus === 'watching' && (
+        <div className="agent-human-actions">
+          <span>Canary rollout active (30m watch window):</span>
+          <div className="agent-human-buttons">
+            <button
+              type="button"
+              className="button button-secondary"
+              onClick={() => onResolveChange(change.id, 'rejected')}
+            >
+              Simulate Error Spike → Auto-Revert
+            </button>
+          </div>
+        </div>
+      )}
+
       {onResolveChange && change.status === 'awaiting-human' && (
         <div className="agent-human-actions">
           <span>Escalated for human sign-off:</span>
