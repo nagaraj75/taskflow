@@ -131,6 +131,18 @@ describe('ReviewAgent', () => {
     await user.click(screen.getByRole('button', { name: 'Intro & Strategy' }))
     await user.click(screen.getByLabelText('Fail Tests'))
     expect(screen.getByText(/BLOCKED · Tier 3/i)).toBeInTheDocument()
+
+    // Backtest Simulator, ROI Calculator, Counterfactual Panel & Auditor Scorecard
+    expect(screen.getByRole('heading', { name: 'Backtest Simulator' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'ROI Calculator' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Counterfactual Panel' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Apply all fixes' })).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Apply all fixes' }))
+    expect(screen.getByText('All hard floors cleared')).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Switch to advisory only' }))
+    expect(screen.getByText('Advisory only: Auto-merge paused')).toBeInTheDocument()
   })
 
   it('toggles between light and dark mode and remembers the choice', async () => {

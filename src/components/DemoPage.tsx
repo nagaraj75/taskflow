@@ -8,6 +8,9 @@ import {
   type TrustLevel,
 } from '../lib/agent'
 import { AuditDetailPanel } from './AuditDetailPanel'
+import { AuditorScorecardPanel } from './AuditorScorecardPanel'
+import { BacktestAndRoiPanel } from './BacktestAndRoiPanel'
+import { CounterfactualAndSlackPanel } from './CounterfactualAndSlackPanel'
 
 interface DemoPageProps {
   onOpenBoard: () => void
@@ -338,6 +341,19 @@ export function DemoPage({ onOpenBoard, onLaunchShowcase }: DemoPageProps) {
             <AuditDetailPanel change={selected} />
           </div>
         </div>
+      </section>
+
+      <section id="demo-stakeholder" className="demo-section" aria-labelledby="demo-stakeholder-title">
+        <div className="demo-section-head">
+          <h2 id="demo-stakeholder-title">Stakeholder Pitch &amp; Interactive Simulators</h2>
+          <p>
+            Backtest 90 days of PRs, model monthly ROI, test counterfactual fixes, and audit the
+            auditor with the nightly honeypot suite.
+          </p>
+        </div>
+        <BacktestAndRoiPanel />
+        <CounterfactualAndSlackPanel />
+        <AuditorScorecardPanel />
       </section>
 
       <section className="demo-section" aria-labelledby="demo-usecases-title">

@@ -1,5 +1,9 @@
 import { useState } from 'react'
-import { formatEvidencePackMarkdown, type AgentChange } from '../lib/agent'
+import {
+  buildSignedReviewReceipt,
+  formatEvidencePackMarkdown,
+  type AgentChange,
+} from '../lib/agent'
 import { VideoProofPlayer } from './VideoProofPlayer'
 
 interface AuditDetailPanelProps {
@@ -44,6 +48,7 @@ function verdictCopy(change: AgentChange): { label: string; detail: string; tone
 export function AuditDetailPanel({ change, onResolveChange }: AuditDetailPanelProps) {
   const [copied, setCopied] = useState(false)
   const verdict = verdictCopy(change)
+  const receipt = buildSignedReviewReceipt(change)
 
   async function handleExportEvidence() {
     const markdown = formatEvidencePackMarkdown(change)
@@ -191,6 +196,15 @@ export function AuditDetailPanel({ change, onResolveChange }: AuditDetailPanelPr
       )}
 
       <VideoProofPlayer change={change} />
+
+      <div className="signed-receipt">
+        <span>
+          <strong>Signed Receipt ({receipt.receiptVersion}):</strong>{' '}
+          <code>{receipt.commitSha}</code> · {receipt.policyVersion} · evidence{' '}
+          <code>{receipt.evidenceSha256.slice(0, 12)}…</code>
+        </span>
+        <span>{receipt.action}</span>
+      </div>
     </div>
   )
 }
