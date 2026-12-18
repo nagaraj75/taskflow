@@ -8,6 +8,7 @@ export type AgentRole = 'code-review' | 'architect' | 'validation'
 export type FindingSeverity = 'info' | 'warn' | 'blocker'
 export type ClaimKind = 'tests' | 'ui' | 'scope' | 'other'
 export type ClaimStatus = 'confirmed' | 'refuted' | 'unverifiable'
+export type CanaryStatus = 'none' | 'watching' | 'healthy' | 'auto-reverted'
 
 export interface AgentClaim {
   text: string
@@ -37,6 +38,7 @@ export interface AgentChangeInput {
   walkthrough?: string
   intent?: AgentIntent
   commitSha?: string
+  videoUrl?: string
 }
 
 export interface AgentFinding {
@@ -87,6 +89,7 @@ export interface AgentChange extends AgentChangeInput {
   review: AgentReviewResult
   status: AgentStatus
   mergedAt: string | null
+  canaryStatus: CanaryStatus
   videoProofDuration: string
   videoProofSteps: string[]
   criteriaProven: number
@@ -113,6 +116,7 @@ const TRUST_TIER_CAP: Record<TrustLevel, number> = {
 
 export const LOW_RISK_THRESHOLD = 34
 export const MEDIUM_RISK_THRESHOLD = 64
+export const MODULE_BUDGET_24H_LIMIT = 80
 
 function sigmoid(x: number): number {
   return 1 / (1 + Math.exp(-x))
@@ -604,11 +608,19 @@ export function evaluateAgentChange(
         ? 'auto-merged'
         : 'awaiting-human'
 
+  const canaryStatus: CanaryStatus =
+    status === 'auto-merged'
+      ? review.auditTier === 1
+        ? 'watching'
+        : 'healthy'
+      : 'none'
+
   return {
     ...input,
     commitSha: sha,
     review,
     status,
+    canaryStatus,
     mergedAt: status === 'auto-merged' ? new Date(now).toISOString() : null,
     videoProofDuration: input.buildPassed ? '00:14' : '00:06',
     criteriaProven,
@@ -826,4 +838,95 @@ export function saveAgentChanges(changes: AgentChange[]): void {
   } catch {
     // Ignore storage quota or private browsing errors.
   }
+}
+
+function moduleKey(file: string): string {
+  const parts = file.split('/').filter(Boolean)
+  return parts.length >= 2 ? `${parts[0]}/${parts[1]}` : (parts[0] ?? 'root')
+}
+
+/**
+ * Salami-slicing defense: if cumulative risk on the same module over the
+ * last 24h exceeds MODULE_BUDGET_24H_LIMIT, bump the change up one tier.
+ */
+export function applyModuleRiskBudget(
+  change: AgentChange,
+  history: AgentChange[],
+  now = Date.now(),
+): AgentChange {
+  const cutoff = now - 24 * 60 * 60 * 1000
+  const touchedModules = new Set(change.files.map(moduleKey))
+  const rollingScore = history
+    .filter((item) => item.createdAt >= cutoff && item.files.some((f) => touchedModules.has(moduleKey(f))))
+    .reduce((sum, item) => sum + item.review.score, 0)
+
+  if (rollingScore < MODULE_BUDGET_24H_LIMIT || change.review.auditTier >= 3) {
+    return change
+  }
+
+  const nextTier = Math.min(3, change.review.auditTier + 1) as AuditTier
+  const actionMap: Record<AuditTier, AuditAction> = {
+    0: 'auto_merge',
+    1: 'auto_merge_canary',
+    2: 'human_skim',
+    3: 'human_full',
+  }
+  const nextAction = actionMap[nextTier]
+  const nextDecision: MergeDecision = nextTier <= 1 && change.buildPassed && change.testsPassed
+    ? 'auto-merge'
+    : 'require-human'
+  const nextStatus: AgentStatus = nextDecision === 'auto-merge' ? 'auto-merged' : 'awaiting-human'
+
+  return {
+    ...change,
+    status: nextStatus,
+    canaryStatus: nextStatus === 'auto-merged' && nextTier === 1 ? 'watching' : change.canaryStatus,
+    mergedAt: nextStatus === 'auto-merged' ? change.mergedAt : null,
+    review: {
+      ...change.review,
+      auditTier: nextTier,
+      action: nextAction,
+      decision: nextDecision,
+      tier: nextTier <= 1 ? 'low' : nextTier === 2 ? 'medium' : 'high',
+      factors: [
+        ...change.review.factors,
+        {
+          label: '[budget] 24h module risk budget exceeded',
+          points: 15,
+          reason: `Rolling 24h risk on ${[...touchedModules].join(', ')} is ${rollingScore} (>= ${MODULE_BUDGET_24H_LIMIT}).`,
+        },
+      ],
+    },
+  }
+}
+
+/**
+ * Format a 2-minute Tier 2/3 Evidence Pack as Markdown for GitHub PR comments.
+ */
+export function formatEvidencePackMarkdown(change: AgentChange): string {
+  const { review } = change
+  const reasons = review.factors.map((f) => `- **${f.label}** (+${f.points}): ${f.reason}`).join('\n')
+  const claims =
+    review.claims.length > 0
+      ? review.claims.map((c) => `- [${c.status.toUpperCase()}] (${c.kind}) ${c.text}`).join('\n')
+      : '- No `VERIFIED:` claims declared'
+
+  return [
+    `## Audit Agent Evidence Pack — Tier ${review.auditTier} (\`${review.action}\`) · Risk ${review.score}/100`,
+    `- **PR:** ${change.title} (\`${change.branch}\`)`,
+    `- **Commit SHA:** \`${change.commitSha ?? change.id}\``,
+    `- **Intent Divergence:** ${Math.round(review.intentDivergence * 100)}%`,
+    `- **Assertions Proven:** ${change.criteriaProven}/${change.criteriaTotal}`,
+    '',
+    '### 3-Agent Breakdown',
+    `- **Code Review:** ${review.stages.codeReview.status.toUpperCase()} (${review.stages.codeReview.score}) — ${review.stages.codeReview.summary}`,
+    `- **Architect:** ${review.stages.architect.status.toUpperCase()} (${review.stages.architect.score}) — ${review.stages.architect.summary}`,
+    `- **Validation:** ${review.stages.validation.status.toUpperCase()} (${review.stages.validation.score}) — ${review.stages.validation.summary}`,
+    '',
+    '### Risk Factors',
+    reasons,
+    '',
+    '### Claim Ledger',
+    claims,
+  ].join('\n')
 }

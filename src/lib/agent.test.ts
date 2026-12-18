@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import {
   LOW_RISK_THRESHOLD,
+  applyModuleRiskBudget,
   evaluateAgentChange,
+  formatEvidencePackMarkdown,
   runArchitectAgent,
   runCodeReviewAgent,
   runValidationAgent,
@@ -116,6 +118,26 @@ describe('3-agent pipeline', () => {
     expect(lyingAuthor.score).toBeGreaterThanOrEqual(75)
     expect(lyingAuthor.decision).toBe('require-human')
     expect(lyingAuthor.floorsTriggered.some((f) => f.includes('Refuted author claim'))).toBe(true)
+  })
+
+  it('bumps tier when 24h module risk budget is exceeded and formats evidence pack', () => {
+    const now = Date.now()
+    const history = [
+      evaluateAgentChange({ ...baseChange, id: 'h1', files: ['src/styles.css'], diff: '+ const a: any = 1', additions: 300 }, now - 1000),
+      evaluateAgentChange({ ...baseChange, id: 'h2', files: ['src/styles.css'], diff: '+ const b: any = 1', additions: 300 }, now - 2000),
+      evaluateAgentChange({ ...baseChange, id: 'h3', files: ['src/styles.css'], diff: '+ const c: any = 1', additions: 300 }, now - 3000),
+      evaluateAgentChange({ ...baseChange, id: 'h4', files: ['src/styles.css'], diff: '+ const d: any = 1', additions: 300 }, now - 4000),
+      evaluateAgentChange({ ...baseChange, id: 'h5', files: ['src/styles.css'], diff: '+ const e: any = 1', additions: 300 }, now - 5000),
+    ]
+    const fresh = evaluateAgentChange(baseChange, now)
+    const budgeted = applyModuleRiskBudget(fresh, history, now)
+
+    expect(budgeted.review.auditTier).toBeGreaterThan(fresh.review.auditTier)
+    expect(budgeted.review.factors.some((f) => f.label.includes('budget'))).toBe(true)
+
+    const markdown = formatEvidencePackMarkdown(budgeted)
+    expect(markdown).toContain('Audit Agent Evidence Pack')
+    expect(markdown).toContain('3-Agent Breakdown')
   })
 })
 

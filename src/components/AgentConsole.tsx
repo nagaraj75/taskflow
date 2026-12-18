@@ -1,13 +1,14 @@
 import { useMemo, useState, type FormEvent } from 'react'
 import {
+  applyModuleRiskBudget,
   evaluateAgentChange,
   type AgentChange,
   type AgentChangeInput,
   type AgentStatus,
   type TrustLevel,
 } from '../lib/agent'
+import { AuditDetailPanel } from './AuditDetailPanel'
 import { IconClose, IconPlus, IconSearch } from './icons'
-import { VideoProofPlayer } from './VideoProofPlayer'
 
 interface AgentConsoleProps {
   changes: AgentChange[]
@@ -39,6 +40,10 @@ export function AgentConsole({
   const [filter, setFilter] = useState<StatusFilter>('all')
   const [query, setQuery] = useState('')
   const [showForm, setShowForm] = useState(false)
+
+  const [repoInput, setRepoInput] = useState('nagaraj75/taskflow')
+  const [syncStatus, setSyncStatus] = useState<string | null>(null)
+  const [isSyncing, setIsSyncing] = useState(false)
 
   const [title, setTitle] = useState(DEFAULT_FORM.title)
   const [branch, setBranch] = useState(DEFAULT_FORM.branch)
@@ -93,7 +98,7 @@ export function AgentConsole({
       .map((f) => f.trim())
       .filter(Boolean)
 
-    const evaluated = evaluateAgentChange({
+    const rawEvaluated = evaluateAgentChange({
       id: `pr-${Date.now()}`,
       title: trimmedTitle,
       author: 'review-agent[bot]',
@@ -119,12 +124,39 @@ export function AgentConsole({
         'Evaluated by Code Review, Architect, and Validation agents with SHA-watermarked video proof.',
     })
 
+    const evaluated = applyModuleRiskBudget(rawEvaluated, changes)
     onAddChange(evaluated)
     setSelectedId(evaluated.id)
     setShowForm(false)
     setTitle('')
     setSummary('')
-    setDiffText('+ .button { border-radius: 10px; }')
+  }
+
+  async function handleFetchGitHubPRs() {
+    setIsSyncing(true)
+    setSyncStatus(null)
+    try {
+      const res = await fetch(`/api/prs?repo=${encodeURIComponent(repoInput.trim())}`)
+      const data = await res.json()
+      if (!res.ok) {
+        setSyncStatus(data?.error || `GitHub sync failed (${res.status})`)
+        return
+      }
+      const prs: AgentChangeInput[] = Array.isArray(data?.prs) ? data.prs : []
+      if (prs.length === 0) {
+        setSyncStatus(`No pull requests found in ${repoInput.trim()}.`)
+        return
+      }
+      for (const pr of prs) {
+        onAddChange(evaluateAgentChange(pr))
+      }
+      setSelectedId(prs[0].id)
+      setSyncStatus(`Synced ${prs.length} PR(s) from ${repoInput.trim()}.`)
+    } catch {
+      setSyncStatus('Live GitHub API unavailable in local dev; use Vercel deployment or form.')
+    } finally {
+      setIsSyncing(false)
+    }
   }
 
   return (
@@ -175,13 +207,38 @@ export function AgentConsole({
         </div>
       </section>
 
+      <div className="github-sync-bar">
+        <label className="github-sync-label">
+          <span>GitHub Repo</span>
+          <input
+            type="text"
+            value={repoInput}
+            onChange={(e) => setRepoInput(e.target.value)}
+            placeholder="owner/repo"
+          />
+        </label>
+        <button
+          type="button"
+          className="button button-secondary"
+          onClick={handleFetchGitHubPRs}
+          disabled={isSyncing || !repoInput.trim()}
+        >
+          {isSyncing ? 'Syncing…' : 'Fetch Live GitHub PRs'}
+        </button>
+        {syncStatus && (
+          <span className="github-sync-status" role="status">
+            {syncStatus}
+          </span>
+        )}
+      </div>
+
       {showForm && (
         <form className="agent-form" onSubmit={handleSubmit} aria-label="Submit change to agent">
           <div className="agent-form-head">
             <h2>Evaluate New Agent Change</h2>
             <p>
-              Low-risk changes (&le; 25/100) with passing build &amp; tests auto-merge with video
-              proof.
+              Tier 0/1 changes (&lt; 35/100) with passing build &amp; tests and zero blockers
+              auto-merge with SHA-watermarked video proof.
             </p>
           </div>
 
@@ -216,26 +273,6 @@ export function AgentConsole({
             </label>
 
             <label className="agent-field">
-              <span>Lines Added</span>
-              <input
-                type="number"
-                min={0}
-                value={additions}
-                onChange={(e) => setAdditions(e.target.value)}
-              />
-            </label>
-
-            <label className="agent-field">
-              <span>Lines Deleted</span>
-              <input
-                type="number"
-                min={0}
-                value={deletions}
-                onChange={(e) => setDeletions(e.target.value)}
-              />
-            </label>
-
-            <label className="agent-field">
               <span>Expected Paths (Intent)</span>
               <input
                 type="text"
@@ -255,6 +292,26 @@ export function AgentConsole({
                 <option value="silver">silver (Tier 1 max)</option>
                 <option value="gold">gold (Tier 1 max)</option>
               </select>
+            </label>
+
+            <label className="agent-field">
+              <span>Lines Added</span>
+              <input
+                type="number"
+                min={0}
+                value={additions}
+                onChange={(e) => setAdditions(e.target.value)}
+              />
+            </label>
+
+            <label className="agent-field">
+              <span>Lines Deleted</span>
+              <input
+                type="number"
+                min={0}
+                value={deletions}
+                onChange={(e) => setDeletions(e.target.value)}
+              />
             </label>
 
             <label className="agent-field agent-field-wide">
@@ -398,101 +455,7 @@ export function AgentConsole({
             ))}
           </div>
 
-          <div className="agent-detail">
-            <div className="agent-detail-head">
-              <div>
-                <h2>{selected.title}</h2>
-                <p className="agent-branch">
-                  {selected.branch} · +{selected.additions} / -{selected.deletions} ·{' '}
-                  {selected.files.join(', ')}
-                </p>
-              </div>
-              <span className={`agent-score agent-score-${selected.review.tier}`}>
-                Tier {selected.review.auditTier} · Risk {selected.review.score}/100
-              </span>
-            </div>
-
-            <p className="agent-summary">
-              {selected.summary}
-              {selected.review.floorsTriggered.length > 0 && (
-                <> · Floors: {selected.review.floorsTriggered.join(', ')}</>
-              )}
-            </p>
-
-            <div className="agent-stages" aria-label="3-agent pipeline breakdown">
-              {[
-                selected.review.stages.codeReview,
-                selected.review.stages.architect,
-                selected.review.stages.validation,
-              ].map((stage) => (
-                <div key={stage.agent} className={`agent-stage-card agent-stage-${stage.status}`}>
-                  <div className="agent-stage-head">
-                    <span className="agent-stage-name">{stage.label}</span>
-                    <span className={`agent-stage-badge agent-stage-badge-${stage.status}`}>
-                      {stage.status.toUpperCase()} · {stage.score}
-                    </span>
-                  </div>
-                  <p className="agent-stage-summary">{stage.summary}</p>
-                </div>
-              ))}
-            </div>
-
-            {selected.status === 'awaiting-human' && (
-              <div className="agent-human-actions">
-                <span>Escalated for human sign-off:</span>
-                <div className="agent-human-buttons">
-                  <button
-                    type="button"
-                    className="button button-primary"
-                    onClick={() => onResolveChange(selected.id, 'auto-merged')}
-                  >
-                    Approve &amp; Merge
-                  </button>
-                  <button
-                    type="button"
-                    className="button button-secondary"
-                    onClick={() => onResolveChange(selected.id, 'rejected')}
-                  >
-                    Reject
-                  </button>
-                </div>
-              </div>
-            )}
-
-            <div className="agent-factors">
-              <h4>Risk Factors</h4>
-              <ul>
-                {selected.review.factors.map((factor) => (
-                  <li key={factor.label}>
-                    <span>
-                      <strong>{factor.label}</strong> — {factor.reason}
-                    </span>
-                    <span className="agent-factor-pts">+{factor.points}</span>
-                  </li>
-                ))}
-              </ul>
-            </div>
-
-            {selected.review.claims && selected.review.claims.length > 0 && (
-              <div className="agent-factors">
-                <h4>Claim Ledger (Author Walkthrough Re-Verification)</h4>
-                <ul>
-                  {selected.review.claims.map((claim) => (
-                    <li key={claim.text}>
-                      <span>
-                        <strong>[{claim.kind}]</strong> {claim.text}
-                      </span>
-                      <span className={`claim-badge claim-${claim.status}`}>
-                        {claim.status.toUpperCase()}
-                      </span>
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            )}
-
-            <VideoProofPlayer change={selected} />
-          </div>
+          <AuditDetailPanel change={selected} onResolveChange={onResolveChange} />
         </div>
       ) : (
         <div className="demo-callout">

@@ -79,6 +79,12 @@ describe('ReviewAgent', () => {
 
     await user.click(screen.getByRole('button', { name: 'Play Video Proof' }))
     expect(screen.getByText('REC ● PLAYING')).toBeInTheDocument()
+    expect(
+      screen.getByLabelText('Playwright verification walkthrough preview'),
+    ).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Export Evidence Pack' }))
+    expect(screen.getByRole('button', { name: 'Copied Evidence Pack' })).toBeInTheDocument()
   })
 
   it('navigates to Intro & Strategy (/demo) and back to Agent Console', async () => {

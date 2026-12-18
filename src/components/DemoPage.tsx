@@ -5,6 +5,7 @@ import {
   type AgentChange,
   type AgentChangeInput,
 } from '../lib/agent'
+import { AuditDetailPanel } from './AuditDetailPanel'
 
 interface DemoPageProps {
   onOpenBoard: () => void
@@ -149,7 +150,6 @@ const DEPLOY_STEPS = [
 export function DemoPage({ onOpenBoard, onLaunchShowcase }: DemoPageProps) {
   const [changes, setChanges] = useState<AgentChange[]>(() => seedAgentChanges())
   const [selectedChangeId, setSelectedChangeId] = useState<string>(() => seedAgentChanges()[0].id)
-  const [playingProof, setPlayingProof] = useState(false)
 
   const selected = changes.find((c) => c.id === selectedChangeId) ?? changes[0]
 
@@ -160,7 +160,6 @@ export function DemoPage({ onOpenBoard, onLaunchShowcase }: DemoPageProps) {
     )
     setChanges((prev) => [evaluated, ...prev])
     setSelectedChangeId(evaluated.id)
-    setPlayingProof(true)
   }
 
   return (
@@ -243,10 +242,7 @@ export function DemoPage({ onOpenBoard, onLaunchShowcase }: DemoPageProps) {
                   type="button"
                   role="listitem"
                   className={`agent-queue-item ${change.id === selected.id ? 'is-selected' : ''}`}
-                  onClick={() => {
-                    setSelectedChangeId(change.id)
-                    setPlayingProof(false)
-                  }}
+                  onClick={() => setSelectedChangeId(change.id)}
                 >
                   <div className="agent-queue-top">
                     <span className="agent-queue-title">{change.title}</span>
@@ -266,99 +262,7 @@ export function DemoPage({ onOpenBoard, onLaunchShowcase }: DemoPageProps) {
               ))}
             </div>
 
-            <div className="agent-detail">
-              <div className="agent-detail-head">
-                <div>
-                  <h3>{selected.title}</h3>
-                  <p className="agent-branch">
-                    {selected.branch} · +{selected.additions} / -{selected.deletions}
-                  </p>
-                </div>
-                <span className={`agent-score agent-score-${selected.review.tier}`}>
-                  Tier {selected.review.auditTier} · Risk {selected.review.score}/100
-                </span>
-              </div>
-
-              <p className="agent-summary">
-                {selected.summary}
-                {selected.review.floorsTriggered.length > 0 && (
-                  <> · Floors: {selected.review.floorsTriggered.join(', ')}</>
-                )}
-              </p>
-
-              <div className="agent-stages" aria-label="3-agent pipeline breakdown">
-                {[
-                  selected.review.stages.codeReview,
-                  selected.review.stages.architect,
-                  selected.review.stages.validation,
-                ].map((stage) => (
-                  <div key={stage.agent} className={`agent-stage-card agent-stage-${stage.status}`}>
-                    <div className="agent-stage-head">
-                      <span className="agent-stage-name">{stage.label}</span>
-                      <span className={`agent-stage-badge agent-stage-badge-${stage.status}`}>
-                        {stage.status.toUpperCase()} · {stage.score}
-                      </span>
-                    </div>
-                    <p className="agent-stage-summary">{stage.summary}</p>
-                  </div>
-                ))}
-              </div>
-
-              <div className="agent-factors">
-                <h4>Risk Factors</h4>
-                <ul>
-                  {selected.review.factors.map((factor) => (
-                    <li key={factor.label}>
-                      <span>
-                        <strong>{factor.label}</strong> — {factor.reason}
-                      </span>
-                      <span className="agent-factor-pts">+{factor.points}</span>
-                    </li>
-                  ))}
-                </ul>
-              </div>
-
-              {selected.review.claims && selected.review.claims.length > 0 && (
-                <div className="agent-factors">
-                  <h4>Claim Ledger (Author Walkthrough Re-Verification)</h4>
-                  <ul>
-                    {selected.review.claims.map((claim) => (
-                      <li key={claim.text}>
-                        <span>
-                          <strong>[{claim.kind}]</strong> {claim.text}
-                        </span>
-                        <span className={`claim-badge claim-${claim.status}`}>
-                          {claim.status.toUpperCase()}
-                        </span>
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              )}
-
-              <div className="agent-video-box">
-                <div className="agent-video-head">
-                  <h4>Verification Video Proof ({selected.videoProofDuration})</h4>
-                  <button
-                    type="button"
-                    className="button button-secondary"
-                    onClick={() => setPlayingProof((prev) => !prev)}
-                  >
-                    {playingProof ? 'Pause Proof' : 'Play Video Proof'}
-                  </button>
-                </div>
-                <div className={`agent-video-screen ${playingProof ? 'is-playing' : ''}`}>
-                  <div className="agent-video-badge">
-                    {playingProof ? 'REC ● VERIFYING' : 'PROOF READY'}
-                  </div>
-                  <ol className="agent-video-steps">
-                    {selected.videoProofSteps.map((step) => (
-                      <li key={step}>{step}</li>
-                    ))}
-                  </ol>
-                </div>
-              </div>
-            </div>
+            <AuditDetailPanel change={selected} />
           </div>
         </div>
       </section>
