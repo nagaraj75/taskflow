@@ -6,22 +6,27 @@ import {
   type AgentChange,
   type AgentChangeInput,
   type AgentStatus,
-  type AuditEvent,
   type AuditTier,
   type TrustLevel,
 } from '../lib/agent'
 import { AuditDetailPanel, type ResolutionMeta } from './AuditDetailPanel'
-import { ExecutiveDashboard } from './ExecutiveDashboard'
-import { GovernancePanel } from './GovernancePanel'
-import { ReportsAuditCenter } from './ReportsAuditCenter'
-import { WorkflowMonitor } from './WorkflowMonitor'
 import { IconClose, IconPlus, IconSearch } from './icons'
+
+export type StatusFilter = 'all' | AgentStatus
+export type SortOrder = 'newest' | 'risk-desc' | 'risk-asc' | 'pr-desc'
 
 interface AgentConsoleProps {
   changes: AgentChange[]
-  auditEvents: AuditEvent[]
-  shadowRepos?: string[]
-  rolloutPhase?: number
+  selectedId: string
+  onSelectId: (id: string) => void
+  filter: StatusFilter
+  onFilterChange: (filter: StatusFilter) => void
+  repoFilter: string
+  onRepoFilterChange: (repo: string) => void
+  tierFilter: 'all' | AuditTier
+  onTierFilterChange: (tier: 'all' | AuditTier) => void
+  query: string
+  onQueryChange: (query: string) => void
   onAddChange: (change: AgentChange) => void
   onResolveChange: (
     id: string,
@@ -30,15 +35,9 @@ interface AgentConsoleProps {
   ) => void | Promise<void>
   onReverifyChange?: (id: string) => void
   onCompleteChecks?: (id: string, passed: boolean) => void
-  onToggleShadowRepo?: (repo: string) => void
-  onChangeRolloutPhase?: (phase: number) => void
   onLoadShowcase: () => void
   onResetDemoPack: () => void
 }
-
-type StatusFilter = 'all' | AgentStatus
-type ConsoleTab = 'queue' | 'dashboard' | 'workflow' | 'reports' | 'governance'
-type SortOrder = 'newest' | 'risk-desc' | 'risk-asc' | 'pr-desc'
 
 const QUICK_SCENARIOS: Array<{ label: string; input: Omit<AgentChangeInput, 'id' | 'author'> }> = [
   {
@@ -123,26 +122,26 @@ const QUICK_SCENARIOS: Array<{ label: string; input: Omit<AgentChangeInput, 'id'
 
 export function AgentConsole({
   changes,
-  auditEvents,
-  shadowRepos = [],
-  rolloutPhase = 1,
+  selectedId,
+  onSelectId,
+  filter,
+  onFilterChange,
+  repoFilter,
+  onRepoFilterChange,
+  tierFilter,
+  onTierFilterChange,
+  query,
+  onQueryChange,
   onAddChange,
   onResolveChange,
   onReverifyChange,
   onCompleteChecks,
-  onToggleShadowRepo,
-  onChangeRolloutPhase,
   onLoadShowcase,
   onResetDemoPack,
 }: AgentConsoleProps) {
-  const [workspaceTab, setWorkspaceTab] = useState<ConsoleTab>('queue')
-  const [selectedId, setSelectedId] = useState<string>(changes[0]?.id ?? '')
-  const [filter, setFilter] = useState<StatusFilter>('all')
-  const [repoFilter, setRepoFilter] = useState<string>('all')
-  const [tierFilter, setTierFilter] = useState<'all' | AuditTier>('all')
   const [sortOrder, setSortOrder] = useState<SortOrder>('newest')
-  const [query, setQuery] = useState('')
   const [showForm, setShowForm] = useState(false)
+  const [showSync, setShowSync] = useState(false)
 
   const [repoInput, setRepoInput] = useState('nagaraj75/taskflow')
   const [syncStatus, setSyncStatus] = useState<string | null>(null)
@@ -254,7 +253,7 @@ export function AgentConsole({
 
     const evaluated = applyModuleRiskBudget(rawEvaluated, changes)
     onAddChange(evaluated)
-    setSelectedId(evaluated.id)
+    onSelectId(evaluated.id)
     setShowForm(false)
     setTitle('')
     setSummary('')
@@ -278,7 +277,7 @@ export function AgentConsole({
       for (const pr of prs) {
         onAddChange(evaluateAgentChange(pr))
       }
-      setSelectedId(prs[0].id)
+      onSelectId(prs[0].id)
       setSyncStatus(`Synced ${prs.length} PR(s) from ${repoInput.trim()}.`)
     } catch {
       setSyncStatus('Live GitHub API unavailable in local dev; use Vercel deployment or form.')
@@ -328,36 +327,15 @@ export function AgentConsole({
           <button
             type="button"
             className="button button-secondary"
-            onClick={() => {
-              onResetDemoPack()
-              setFilter('all')
-              setRepoFilter('all')
-              setTierFilter('all')
-              setQuery('')
-            }}
+            aria-expanded={showSync}
+            onClick={() => setShowSync((prev) => !prev)}
           >
-            Load Demo Pack
-          </button>
-          <button
-            type="button"
-            className="button button-secondary"
-            onClick={() => {
-              onLoadShowcase()
-              setFilter('all')
-              setRepoFilter('all')
-              setTierFilter('all')
-              setQuery('')
-            }}
-          >
-            Load ShopFlow Sample
+            {showSync ? 'Close GitHub Sync' : 'GitHub Sync'}
           </button>
           <button
             type="button"
             className="button button-primary"
-            onClick={() => {
-              setWorkspaceTab('queue')
-              setShowForm((prev) => !prev)
-            }}
+            onClick={() => setShowForm((prev) => !prev)}
           >
             <IconPlus />
             {showForm ? 'Close Form' : 'Run Agent on Change'}
@@ -365,158 +343,89 @@ export function AgentConsole({
         </div>
       </section>
 
-      <div className="console-subnav" role="tablist" aria-label="Console Views">
-        {(
-          [
-            ['queue', `Review Queue (${changes.length})`],
-            ['dashboard', 'Executive Dashboard'],
-            ['workflow', 'Workflow Monitor'],
-            ['reports', 'Reports & Audit'],
-            ['governance', 'Governance & Policy'],
-          ] as const
-        ).map(([tabKey, tabLabel]) => (
+      {showSync && (
+        <div className="github-sync-bar" aria-label="GitHub live pull request sync">
+          <label className="github-sync-label">
+            <span>GitHub Repo</span>
+            <input
+              type="text"
+              value={repoInput}
+              onChange={(e) => setRepoInput(e.target.value)}
+              placeholder="owner/repo"
+            />
+          </label>
           <button
-            key={tabKey}
             type="button"
-            role="tab"
-            aria-selected={workspaceTab === tabKey}
-            className={`console-tab ${workspaceTab === tabKey ? 'is-active' : ''}`}
-            onClick={() => setWorkspaceTab(tabKey)}
+            className="button button-secondary"
+            onClick={handleFetchGitHubPRs}
+            disabled={isSyncing || !repoInput.trim()}
           >
-            {tabLabel}
+            {isSyncing ? 'Syncing…' : 'Fetch Live GitHub PRs'}
           </button>
-        ))}
-      </div>
-
-      {workspaceTab === 'dashboard' && (
-        <ExecutiveDashboard
-          changes={changes}
-          onInspectChange={(id) => {
-            setSelectedId(id)
-            setFilter('all')
-            setRepoFilter('all')
-            setTierFilter('all')
-            setWorkspaceTab('queue')
-          }}
-          onOpenFilteredQueue={({ status, tier }) => {
-            setFilter(status ?? 'all')
-            setTierFilter(tier ?? 'all')
-            setRepoFilter('all')
-            setQuery('')
-            setWorkspaceTab('queue')
-          }}
-          onReverifyChange={onReverifyChange}
-          onCompleteChecks={onCompleteChecks}
-        />
-      )}
-
-      {workspaceTab === 'workflow' && (
-        <WorkflowMonitor
-          changes={changes}
-          initialSelectedId={selected?.id}
-          onInspectChange={(id) => {
-            setSelectedId(id)
-            setFilter('all')
-            setRepoFilter('all')
-            setTierFilter('all')
-            setWorkspaceTab('queue')
-          }}
-          onReverifyChange={onReverifyChange}
-          onCompleteChecks={onCompleteChecks}
-        />
-      )}
-
-      {workspaceTab === 'reports' && (
-        <ReportsAuditCenter
-          changes={changes}
-          auditEvents={auditEvents}
-          initialSelectedId={selected?.id}
-          onInspectChange={(id) => {
-            setSelectedId(id)
-            setFilter('all')
-            setRepoFilter('all')
-            setTierFilter('all')
-            setWorkspaceTab('queue')
-          }}
-        />
-      )}
-
-      {workspaceTab === 'governance' && (
-        <GovernancePanel
-          changes={changes}
-          shadowRepos={shadowRepos}
-          onToggleShadowRepo={onToggleShadowRepo}
-          rolloutPhase={rolloutPhase}
-          onChangeRolloutPhase={onChangeRolloutPhase}
-          onFilterQueueByRepo={(repo) => {
-            setRepoFilter(repo)
-            setFilter('all')
-            setTierFilter('all')
-            setQuery('')
-            setWorkspaceTab('queue')
-          }}
-          onFilterQueueByQuery={(q) => {
-            setQuery(q)
-            setFilter('all')
-            setRepoFilter('all')
-            setTierFilter('all')
-            setWorkspaceTab('queue')
-          }}
-        />
-      )}
-
-      {workspaceTab === 'queue' && (
-        <>
-
-      <div className="github-sync-bar">
-        <label className="github-sync-label">
-          <span>GitHub Repo</span>
-          <input
-            type="text"
-            value={repoInput}
-            onChange={(e) => setRepoInput(e.target.value)}
-            placeholder="owner/repo"
-          />
-        </label>
-        <button
-          type="button"
-          className="button button-secondary"
-          onClick={handleFetchGitHubPRs}
-          disabled={isSyncing || !repoInput.trim()}
-        >
-          {isSyncing ? 'Syncing…' : 'Fetch Live GitHub PRs'}
-        </button>
-        {syncStatus && (
-          <span className="github-sync-status" role="status">
-            {syncStatus}
+          {syncStatus && (
+            <span className="github-sync-status" role="status">
+              {syncStatus}
+            </span>
+          )}
+          <span className="github-sync-note">
+            Check status is read from GitHub; unknown is never treated as a pass.
           </span>
-        )}
-        <span className="github-sync-note">
-          Check status is read from GitHub; unknown is never treated as a pass.
-        </span>
-      </div>
+        </div>
+      )}
 
-      <div className="quick-scenarios" role="group" aria-label="Quick test scenarios">
-        <span className="quick-scenarios-label">Quick Run:</span>
-        {QUICK_SCENARIOS.map((item) => (
+      <div className="queue-utility-strip" role="group" aria-label="Samples and Quick Run scenarios">
+        <div className="queue-utility-group">
+          <span className="quick-scenarios-label">Datasets:</span>
           <button
-            key={item.label}
             type="button"
             className="demo-tab"
             onClick={() => {
-              const raw = evaluateAgentChange({
-                ...item.input,
-                id: `quick-${Date.now()}`,
-                author: 'review-agent[bot]',
-              })
-              const evaluated = applyModuleRiskBudget(raw, changes)
-              onAddChange(evaluated)
-              setSelectedId(evaluated.id)
+              onResetDemoPack()
+              onFilterChange('all')
+              onRepoFilterChange('all')
+              onTierFilterChange('all')
+              onQueryChange('')
             }}
           >
-            {item.label}
+            Load Demo Pack
           </button>
-        ))}
+          <button
+            type="button"
+            className="demo-tab"
+            onClick={() => {
+              onLoadShowcase()
+              onFilterChange('all')
+              onRepoFilterChange('all')
+              onTierFilterChange('all')
+              onQueryChange('')
+            }}
+          >
+            Load ShopFlow Sample
+          </button>
+        </div>
+
+        <div className="queue-utility-group">
+          <span className="quick-scenarios-label">Quick Run:</span>
+          {QUICK_SCENARIOS.map((item) => (
+            <button
+              key={item.label}
+              type="button"
+              className="demo-tab"
+              onClick={() => {
+                const raw = evaluateAgentChange({
+                  ...item.input,
+                  id: `quick-${Date.now()}`,
+                  author: 'review-agent[bot]',
+                })
+                const evaluated = applyModuleRiskBudget(raw, changes)
+                onAddChange(evaluated)
+                onSelectId(evaluated.id)
+              }}
+            >
+              {item.label}
+            </button>
+          ))}
+        </div>
       </div>
 
       {showForm && (
@@ -672,7 +581,7 @@ export function AgentConsole({
           <input
             type="search"
             value={query}
-            onChange={(e) => setQuery(e.target.value)}
+            onChange={(e) => onQueryChange(e.target.value)}
             placeholder="Search PR #, title, repo, branches, or files…"
             aria-label="Search agent changes"
           />
@@ -680,7 +589,7 @@ export function AgentConsole({
             <button
               type="button"
               className="search-clear"
-              onClick={() => setQuery('')}
+              onClick={() => onQueryChange('')}
               aria-label="Clear search"
             >
               <IconClose />
@@ -692,7 +601,7 @@ export function AgentConsole({
           <select
             aria-label="Filter by repository"
             value={repoFilter}
-            onChange={(e) => setRepoFilter(e.target.value)}
+            onChange={(e) => onRepoFilterChange(e.target.value)}
           >
             {repoOptions.map((repo) => (
               <option key={repo} value={repo}>
@@ -705,7 +614,9 @@ export function AgentConsole({
             aria-label="Filter by tier"
             value={String(tierFilter)}
             onChange={(e) =>
-              setTierFilter(e.target.value === 'all' ? 'all' : (Number(e.target.value) as AuditTier))
+              onTierFilterChange(
+                e.target.value === 'all' ? 'all' : (Number(e.target.value) as AuditTier),
+              )
             }
           >
             <option value="all">All Tiers</option>
@@ -725,6 +636,21 @@ export function AgentConsole({
             <option value="risk-asc">Sort: Risk Low → High</option>
             <option value="pr-desc">Sort: PR # Desc</option>
           </select>
+
+          {(filter !== 'all' || repoFilter !== 'all' || tierFilter !== 'all' || query.trim() !== '') && (
+            <button
+              type="button"
+              className="button button-secondary button-xs"
+              onClick={() => {
+                onFilterChange('all')
+                onRepoFilterChange('all')
+                onTierFilterChange('all')
+                onQueryChange('')
+              }}
+            >
+              Reset Filters
+            </button>
+          )}
         </div>
 
         <div className="agent-filters" role="group" aria-label="Filter by status">
@@ -742,7 +668,7 @@ export function AgentConsole({
               key={key}
               type="button"
               className={`demo-tab ${filter === key ? 'is-active' : ''}`}
-              onClick={() => setFilter(key)}
+              onClick={() => onFilterChange(key)}
             >
               {label}
             </button>
@@ -759,7 +685,7 @@ export function AgentConsole({
                 type="button"
                 role="listitem"
                 className={`agent-queue-item ${change.id === selected.id ? 'is-selected' : ''}`}
-                onClick={() => setSelectedId(change.id)}
+                onClick={() => onSelectId(change.id)}
               >
                 <div className="agent-queue-top">
                   <span className="agent-queue-title">{change.title}</span>
@@ -791,8 +717,6 @@ export function AgentConsole({
         <div className="demo-callout">
           <p>No agent changes match your current filter.</p>
         </div>
-      )}
-        </>
       )}
     </div>
   )

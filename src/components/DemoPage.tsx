@@ -12,6 +12,7 @@ import { AuditDetailPanel } from './AuditDetailPanel'
 import { AuditorScorecardPanel } from './AuditorScorecardPanel'
 import { BacktestAndRoiPanel } from './BacktestAndRoiPanel'
 import { CounterfactualAndSlackPanel } from './CounterfactualAndSlackPanel'
+import { RetrospectiveLoopPanel } from './RetrospectiveLoopPanel'
 
 interface DemoPageProps {
   onOpenBoard: () => void
@@ -153,7 +154,58 @@ const DEPLOY_STEPS = [
   },
 ]
 
+const INDUSTRY_EVIDENCE = [
+  {
+    stat: '89% vs 52%',
+    label: 'Observability without evals',
+    detail: '89% of teams trace agent runs, yet only 52% run systematic evaluations before shipping.',
+  },
+  {
+    stat: '55%',
+    label: 'Self-grading failure rate',
+    detail: 'In self-play studies, judge ensembles accepted 55% of manufactured errors—why agents never grade their own homework.',
+  },
+  {
+    stat: '14 Modes',
+    label: 'Multi-agent failure surface',
+    detail: 'Specification drift, inter-agent misalignment, and verification gaps keep recurring unless converted into deterministic tests.',
+  },
+]
+
+const AUTONOMY_TIERS = [
+  { tier: 'Tier 0 · Auto-merge', scope: 'Docs, copy, styling, isolated unit tests', approval: 'Automatic (policy + exact-SHA checks pass)' },
+  { tier: 'Tier 1 · Canary Watch', scope: 'Low-risk config or scoped logic fixes', approval: 'Auto-merge with canary watch & auto-revert' },
+  { tier: 'Tier 2 · Human Skim', scope: 'Moderate diff, boundary or dependency touch', approval: 'Workflow owner / reviewer (<= 2 min)' },
+  { tier: 'Tier 3 · Full Review', scope: 'Auth, payments, migrations, refuted claims', approval: 'Owner + security review' },
+  { tier: 'Never Permitted', scope: 'Evaluators, audit logs, CI workflows, CODEOWNERS, policy.yaml', approval: 'Never auto-merged (Hard Floor 95–100)' },
+]
+
+const LIMITATIONS_TODAY = [
+  'No automated judge is infallible; independent deterministic checks narrow the gap but do not eliminate false negatives.',
+  'Root-cause attribution in defect retrospectives is probabilistic; humans confirm high-severity findings before action.',
+  'Process gates and hard floors cannot repair underlying model capability gaps—those escalate to engineers with evidence.',
+  'Seeded datasets and simulated canary/backtest figures are illustrative baselines, not live production telemetry.',
+]
+
+const EARNED_PHASES = [
+  { phase: 'Phase 0 · Baseline', timing: 'Weeks 0–4', focus: 'Trace PR workflow, map failure modes, establish 5–10 held-out evals', gate: 'Baseline metrics & evals running' },
+  { phase: 'Phase 1 · Shadow', timing: 'Weeks 5–12', focus: 'Agents score PRs & draft retrospectives; zero autonomous merges', gate: '>= 70% root causes accepted by reviewers' },
+  { phase: 'Phase 2 · Assisted', timing: 'Weeks 13–24', focus: 'Agents propose fixes & Tier 0/1 recommendations; humans approve all merges', gate: 'Regression escape < 5%; zero safety regressions' },
+  { phase: 'Phase 3 · Restricted Autonomy', timing: 'Weeks 25–40', focus: 'Tier 0/1 auto-merge on allowlisted repos with exact-SHA proof & canary', gate: '90-day clean audit record; recall >= 98%' },
+  { phase: 'Phase 4 · Scale', timing: 'Week 41+', focus: 'Expand eligible paths & sibling-sweep fleet library across repositories', gate: 'Ongoing threshold & rollback audits' },
+]
+
+type DemoSectionMode = 'all' | 'overview' | 'simulators' | 'safety'
+
+const DEMO_MODES: Array<{ key: DemoSectionMode; label: string }> = [
+  { key: 'all', label: 'All Sections' },
+  { key: 'overview', label: 'Overview & Architecture' },
+  { key: 'simulators', label: 'Policy & ROI Simulators' },
+  { key: 'safety', label: 'Safety & Controls' },
+]
+
 export function DemoPage({ onOpenBoard, onLaunchShowcase }: DemoPageProps) {
+  const [demoMode, setDemoMode] = useState<DemoSectionMode>('all')
   const [changes, setChanges] = useState<AgentChange[]>(() => seedAgentChanges())
   const [selectedChangeId, setSelectedChangeId] = useState<string>(() => seedAgentChanges()[0].id)
 
@@ -203,7 +255,14 @@ export function DemoPage({ onOpenBoard, onLaunchShowcase }: DemoPageProps) {
   return (
     <div className="demo-page">
       <section className="demo-hero" aria-labelledby="demo-hero-title">
-        <span className="demo-badge">Autonomous Code Review &amp; Verification Agent</span>
+        <div className="demo-hero-banner-wrap">
+          <img
+            src="/codeguard-logo.jpg"
+            alt="CodeGuard AI — The AI Agent Reviewer for Safe, Verified & Autonomous Code"
+            className="demo-hero-banner"
+          />
+        </div>
+        <span className="demo-badge">CodeGuard AI · Autonomous Code Review &amp; Verification</span>
         <h1 id="demo-hero-title">Score risk, attach video proof, and auto-merge low-risk changes</h1>
         <p className="demo-lead">
           Every agent change shouldn&apos;t wait for a human. This agent evaluates each pull request
@@ -214,7 +273,11 @@ export function DemoPage({ onOpenBoard, onLaunchShowcase }: DemoPageProps) {
           <button type="button" className="button button-primary" onClick={onLaunchShowcase}>
             Launch ShopFlow Showcase
           </button>
-          <a href="#agent-simulator" className="button button-secondary">
+          <a
+            href="#agent-simulator"
+            className="button button-secondary"
+            onClick={() => setDemoMode('simulators')}
+          >
             Try Agent Simulator
           </a>
           <button type="button" className="button button-secondary" onClick={onOpenBoard}>
@@ -223,36 +286,65 @@ export function DemoPage({ onOpenBoard, onLaunchShowcase }: DemoPageProps) {
         </div>
       </section>
 
-      <section className="demo-section" aria-labelledby="demo-goal-title">
-        <div className="demo-section-head">
-          <h2 id="demo-goal-title">Goal of the App</h2>
-          <p>Why this agent exists and what bottleneck it removes.</p>
-        </div>
-        <div className="demo-callout">
-          <p>
-            Human reviewers spend too much time rubber-stamping safe, routine agent updates. The goal
-            of this app is to automate trust: score every change for risk, merge low-risk passing
-            updates autonomously, and attach video proof so reviewers only step in when risk is real.
-          </p>
-        </div>
-      </section>
+      <div className="console-subnav" role="group" aria-label="Intro & Strategy sections">
+        {DEMO_MODES.map((mode) => (
+          <button
+            key={mode.key}
+            type="button"
+            className={`console-tab ${demoMode === mode.key ? 'is-active' : ''}`}
+            aria-pressed={demoMode === mode.key}
+            onClick={() => setDemoMode(mode.key)}
+          >
+            {mode.label}
+          </button>
+        ))}
+      </div>
 
-      <section className="demo-section" aria-labelledby="demo-features-title">
-        <div className="demo-section-head">
-          <h2 id="demo-features-title">Agent Features &amp; Functions</h2>
-          <p>How the agent evaluates, verifies, and merges code changes.</p>
-        </div>
-        <div className="demo-grid">
-          {FEATURES.map((feature) => (
-            <article key={feature.title} className="demo-card">
-              <h3>{feature.title}</h3>
-              <p>{feature.description}</p>
-            </article>
-          ))}
-        </div>
-      </section>
+      {(demoMode === 'all' || demoMode === 'overview') && (
+        <>
+          <section className="demo-section" aria-labelledby="demo-goal-title">
+            <div className="demo-section-head">
+              <h2 id="demo-goal-title">Goal of the App</h2>
+              <p>Why engineers are the bottleneck for agent reliability—and why agents never grade their own homework.</p>
+            </div>
+            <div className="demo-callout">
+              <p>
+                Human reviewers spend too much time rubber-stamping safe, routine agent updates while
+                recurring failure modes keep slipping through. CodeGuard AI separates the coding
+                agent from Code Review, Architect, and Independent Validation so low-risk verified
+                PRs auto-merge safely and risky changes get deterministic evidence.
+              </p>
+            </div>
+            <div className="demo-grid demo-grid-3">
+              {INDUSTRY_EVIDENCE.map((item) => (
+                <article key={item.label} className="demo-card">
+                  <span className="evidence-stat">{item.stat}</span>
+                  <h3>{item.label}</h3>
+                  <p>{item.detail}</p>
+                </article>
+              ))}
+            </div>
+          </section>
 
-      <section id="agent-simulator" className="demo-section" aria-labelledby="demo-sim-title">
+          <section className="demo-section" aria-labelledby="demo-features-title">
+            <div className="demo-section-head">
+              <h2 id="demo-features-title">Agent Features &amp; Functions</h2>
+              <p>How the agent evaluates, verifies, and merges code changes.</p>
+            </div>
+            <div className="demo-grid">
+              {FEATURES.map((feature) => (
+                <article key={feature.title} className="demo-card">
+                  <h3>{feature.title}</h3>
+                  <p>{feature.description}</p>
+                </article>
+              ))}
+            </div>
+          </section>
+        </>
+      )}
+
+      {(demoMode === 'all' || demoMode === 'simulators') && (
+        <section id="agent-simulator" className="demo-section" aria-labelledby="demo-sim-title">
         <div className="demo-section-head">
           <h2 id="demo-sim-title">Live Agent Review &amp; Video Proof</h2>
           <span className="demo-data-badge">Simulated PRs</span>
@@ -340,7 +432,9 @@ export function DemoPage({ onOpenBoard, onLaunchShowcase }: DemoPageProps) {
           </div>
         </div>
       </section>
+      )}
 
+      {(demoMode === 'all' || demoMode === 'simulators' || demoMode === 'safety') && (
       <section id="demo-stakeholder" className="demo-section" aria-labelledby="demo-stakeholder-title">
         <div className="demo-section-head">
           <h2 id="demo-stakeholder-title">Stakeholder Pitch &amp; Interactive Simulators</h2>
@@ -350,56 +444,145 @@ export function DemoPage({ onOpenBoard, onLaunchShowcase }: DemoPageProps) {
             auditor with the nightly honeypot suite.
           </p>
         </div>
-        <BacktestAndRoiPanel />
-        <CounterfactualAndSlackPanel />
-        <AuditorScorecardPanel />
+        {(demoMode === 'all' || demoMode === 'simulators') && <BacktestAndRoiPanel />}
+        {(demoMode === 'all' || demoMode === 'safety') && (
+          <>
+            <CounterfactualAndSlackPanel />
+            <RetrospectiveLoopPanel />
+            <AuditorScorecardPanel />
+          </>
+        )}
       </section>
+      )}
 
-      <section className="demo-section" aria-labelledby="demo-usecases-title">
-        <div className="demo-section-head">
-          <h2 id="demo-usecases-title">Where It Can Be Used</h2>
-          <p>Environments where autonomous risk-scored merging delivers immediate leverage.</p>
-        </div>
-        <div className="demo-grid">
-          {USE_CASES.map((item) => (
-            <article key={item.title} className="demo-card">
-              <h3>{item.title}</h3>
-              <p>{item.description}</p>
-            </article>
-          ))}
-        </div>
-      </section>
+      {(demoMode === 'all' || demoMode === 'overview') && (
+        <>
+          <section className="demo-section" aria-labelledby="demo-usecases-title">
+            <div className="demo-section-head">
+              <h2 id="demo-usecases-title">Where It Can Be Used</h2>
+              <p>Environments where autonomous risk-scored merging delivers immediate leverage.</p>
+            </div>
+            <div className="demo-grid">
+              {USE_CASES.map((item) => (
+                <article key={item.title} className="demo-card">
+                  <h3>{item.title}</h3>
+                  <p>{item.description}</p>
+                </article>
+              ))}
+            </div>
+          </section>
 
-      <section className="demo-section" aria-labelledby="demo-strategy-title">
-        <div className="demo-section-head">
-          <h2 id="demo-strategy-title">Strategy</h2>
-          <p>Safe autonomy through deterministic scoring and verifiable proof.</p>
-        </div>
-        <div className="demo-grid demo-grid-3">
-          {STRATEGY_STEPS.map((item) => (
-            <article key={item.step} className="demo-card">
-              <span className="demo-step">{item.step}</span>
-              <h3>{item.title}</h3>
-              <p>{item.description}</p>
-            </article>
-          ))}
-        </div>
-      </section>
+          <section className="demo-section" aria-labelledby="demo-strategy-title">
+            <div className="demo-section-head">
+              <h2 id="demo-strategy-title">Strategy</h2>
+              <p>Safe autonomy through deterministic scoring and verifiable proof.</p>
+            </div>
+            <div className="demo-grid demo-grid-3">
+              {STRATEGY_STEPS.map((item) => (
+                <article key={item.step} className="demo-card">
+                  <span className="demo-step">{item.step}</span>
+                  <h3>{item.title}</h3>
+                  <p>{item.description}</p>
+                </article>
+              ))}
+            </div>
+          </section>
 
-      <section id="demo-deploy" className="demo-section" aria-labelledby="demo-deploy-title">
-        <div className="demo-section-head">
-          <h2 id="demo-deploy-title">How It Can Be Deployed</h2>
-          <p>GitHub Actions for PR verification + Vercel for the Agent Dashboard.</p>
-        </div>
-        <div className="demo-grid demo-grid-3">
-          {DEPLOY_STEPS.map((item) => (
-            <article key={item.step} className="demo-card">
-              <h3>{item.step}</h3>
-              <p>{item.detail}</p>
-            </article>
-          ))}
-        </div>
-      </section>
+          <section id="demo-deploy" className="demo-section" aria-labelledby="demo-deploy-title">
+            <div className="demo-section-head">
+              <h2 id="demo-deploy-title">How It Can Be Deployed</h2>
+              <p>GitHub Actions for PR verification + Vercel for the Agent Dashboard.</p>
+            </div>
+            <div className="demo-grid demo-grid-3">
+              {DEPLOY_STEPS.map((item) => (
+                <article key={item.step} className="demo-card">
+                  <h3>{item.step}</h3>
+                  <p>{item.detail}</p>
+                </article>
+              ))}
+            </div>
+          </section>
+
+          <section className="demo-section" aria-labelledby="demo-tiers-title">
+            <div className="demo-section-head">
+              <h2 id="demo-tiers-title">Autonomy Tiers &amp; Non-Permitted Boundaries</h2>
+              <p>Autonomy is tiered by risk; evaluators, audit logs, and CI gates are never eligible.</p>
+            </div>
+            <div className="exec-panel">
+              <div className="exec-table-wrap">
+                <table className="exec-table">
+                  <thead>
+                    <tr>
+                      <th>Tier</th>
+                      <th>Scope</th>
+                      <th>Approval Requirement</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {AUTONOMY_TIERS.map((row) => (
+                      <tr key={row.tier}>
+                        <td>
+                          <strong>{row.tier}</strong>
+                        </td>
+                        <td>{row.scope}</td>
+                        <td>{row.approval}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </section>
+
+          <section className="demo-section" aria-labelledby="demo-rollout-title">
+            <div className="demo-section-head">
+              <h2 id="demo-rollout-title">Earned Autonomy Rollout (Phases 0–4)</h2>
+              <span className="demo-data-badge">Proposed Rollout Targets</span>
+              <p>Autonomy is earned progressively through explicit verification gates.</p>
+            </div>
+            <div className="exec-panel">
+              <div className="exec-table-wrap">
+                <table className="exec-table">
+                  <thead>
+                    <tr>
+                      <th>Phase</th>
+                      <th>Timing</th>
+                      <th>What Happens</th>
+                      <th>Gate to Advance</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {EARNED_PHASES.map((p) => (
+                      <tr key={p.phase}>
+                        <td>
+                          <strong>{p.phase}</strong>
+                        </td>
+                        <td>{p.timing}</td>
+                        <td>{p.focus}</td>
+                        <td>{p.gate}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </section>
+
+          <section className="demo-section" aria-labelledby="demo-limits-title">
+            <div className="demo-section-head">
+              <h2 id="demo-limits-title">What This Cannot Do Yet (Current Limitations)</h2>
+              <p>Explicit boundaries where deterministic controls and human judgment remain essential.</p>
+            </div>
+            <div className="demo-callout">
+              <ul className="demo-limits-list">
+                {LIMITATIONS_TODAY.map((line) => (
+                  <li key={line}>{line}</li>
+                ))}
+              </ul>
+            </div>
+          </section>
+        </>
+      )}
     </div>
   )
 }

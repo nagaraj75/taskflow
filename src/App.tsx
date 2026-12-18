@@ -12,17 +12,46 @@ import {
   seedStakeholderProject,
   type AgentChange,
   type AuditEvent,
+  type AuditTier,
 } from './lib/agent'
 import { useTheme } from './hooks/useTheme'
-import { AgentConsole } from './components/AgentConsole'
+import { AgentConsole, type StatusFilter } from './components/AgentConsole'
 import type { ResolutionMeta } from './components/AuditDetailPanel'
 import { DemoPage } from './components/DemoPage'
-import { IconMoon, IconSun } from './components/icons'
+import { ExecutiveDashboard } from './components/ExecutiveDashboard'
+import { GovernancePanel } from './components/GovernancePanel'
+import { ReportsAuditCenter } from './components/ReportsAuditCenter'
+import { WorkflowMonitor } from './components/WorkflowMonitor'
+import { CodeGuardMark, IconMoon, IconSun } from './components/icons'
 
-type ViewMode = 'agent' | 'demo'
+type ViewMode = 'queue' | 'dashboard' | 'workflow' | 'reports' | 'governance' | 'demo'
+
+const VIEW_PATHS: Record<ViewMode, string> = {
+  queue: '/',
+  dashboard: '/dashboard',
+  workflow: '/workflow',
+  reports: '/reports',
+  governance: '/governance',
+  demo: '/demo',
+}
+
+const VIEW_TITLES: Record<ViewMode, string> = {
+  queue: 'Review Queue',
+  dashboard: 'Executive Dashboard',
+  workflow: 'Workflow Monitor',
+  reports: 'Reports & Audit',
+  governance: 'Governance & Policy',
+  demo: 'Intro & Strategy',
+}
 
 function viewFromPath(pathname: string): ViewMode {
-  return pathname.replace(/\/+$/, '') === '/demo' ? 'demo' : 'agent'
+  const normalized = pathname.replace(/\/+$/, '') || '/'
+  if (normalized === '/demo') return 'demo'
+  if (normalized === '/dashboard') return 'dashboard'
+  if (normalized === '/workflow') return 'workflow'
+  if (normalized === '/reports') return 'reports'
+  if (normalized === '/governance') return 'governance'
+  return 'queue'
 }
 
 export default function App() {
@@ -31,6 +60,11 @@ export default function App() {
   const [auditEvents, setAuditEvents] = useState<AuditEvent[]>(() => loadAuditEvents(changes))
   const [shadowRepos, setShadowRepos] = useState<string[]>([])
   const [rolloutPhase, setRolloutPhase] = useState<number>(1)
+  const [selectedId, setSelectedId] = useState<string>(() => changes[0]?.id ?? '')
+  const [queueFilter, setQueueFilter] = useState<StatusFilter>('all')
+  const [queueRepoFilter, setQueueRepoFilter] = useState<string>('all')
+  const [queueTierFilter, setQueueTierFilter] = useState<'all' | AuditTier>('all')
+  const [queueQuery, setQueueQuery] = useState<string>('')
   const { theme, toggle: toggleTheme } = useTheme()
 
   useEffect(() => {
@@ -49,10 +83,18 @@ export default function App() {
 
   function navigate(next: ViewMode) {
     setView(next)
-    const targetPath = next === 'demo' ? '/demo' : '/'
+    const targetPath = VIEW_PATHS[next]
     if (window.location.pathname !== targetPath) {
       window.history.pushState(null, '', targetPath)
     }
+  }
+
+  function openQueueWithChange(id: string) {
+    setSelectedId(id)
+    setQueueFilter('all')
+    setQueueRepoFilter('all')
+    setQueueTierFilter('all')
+    navigate('queue')
   }
 
   function handleAddChange(change: AgentChange) {
@@ -228,46 +270,40 @@ export default function App() {
     const next = seedStakeholderProject()
     setChanges(next)
     setAuditEvents(seedInitialAuditEvents(next))
-    navigate('agent')
+    setSelectedId(next[0]?.id ?? '')
+    navigate('queue')
   }
 
   function handleResetDemoPack() {
     const next = seedAgentChanges()
     setChanges(next)
     setAuditEvents(seedInitialAuditEvents(next))
-    navigate('agent')
+    setSelectedId(next[0]?.id ?? '')
+    navigate('queue')
   }
 
   return (
     <div className="app">
       <header className="app-header">
         <div className="header-left">
-          <div className="brand">
-            <span className="brand-mark" aria-hidden="true" />
-            <span className="brand-name">ReviewAgent</span>
-          </div>
-
-          <nav className="app-nav" aria-label="Primary">
-            <button
-              type="button"
-              className={`nav-link ${view === 'agent' ? 'is-active' : ''}`}
-              aria-current={view === 'agent' ? 'page' : undefined}
-              onClick={() => navigate('agent')}
-            >
-              Agent Console
-            </button>
-            <button
-              type="button"
-              className={`nav-link ${view === 'demo' ? 'is-active' : ''}`}
-              aria-current={view === 'demo' ? 'page' : undefined}
-              onClick={() => navigate('demo')}
-            >
-              Intro &amp; Strategy
-            </button>
-          </nav>
+          <button
+            type="button"
+            className="brand brand-button"
+            onClick={() => navigate('queue')}
+            aria-label="CodeGuard AI Home"
+          >
+            <CodeGuardMark className="brand-svg" />
+            <span className="brand-name">
+              CodeGuard <span className="brand-ai">AI</span>
+            </span>
+          </button>
+          <span className="header-breadcrumb" aria-label="Current workspace">
+            {VIEW_TITLES[view]}
+          </span>
         </div>
 
         <div className="header-actions">
+          <span className="demo-data-badge">Phase {rolloutPhase}</span>
           <button
             type="button"
             className="icon-button icon-button-lg"
@@ -280,29 +316,141 @@ export default function App() {
         </div>
       </header>
 
-      <main className="app-main">
-        {view === 'demo' ? (
-          <DemoPage
-            onOpenBoard={() => navigate('agent')}
-            onLaunchShowcase={handleLoadStakeholderProject}
-          />
-        ) : (
-          <AgentConsole
-            changes={changes}
-            auditEvents={auditEvents}
-            shadowRepos={shadowRepos}
-            rolloutPhase={rolloutPhase}
-            onAddChange={handleAddChange}
-            onResolveChange={handleResolveChange}
-            onReverifyChange={handleReverifyChange}
-            onCompleteChecks={handleCompleteChecks}
-            onToggleShadowRepo={handleToggleShadowRepo}
-            onChangeRolloutPhase={handleChangeRolloutPhase}
-            onLoadShowcase={handleLoadStakeholderProject}
-            onResetDemoPack={handleResetDemoPack}
-          />
-        )}
-      </main>
+      <div className="app-shell">
+        <aside className="app-sidebar" aria-label="Primary navigation">
+          <div className="sidebar-section">
+            <span className="sidebar-label">Control Plane</span>
+            <div className="sidebar-nav" role="tablist" aria-label="Console Views">
+              {(
+                [
+                  ['queue', `Review Queue (${changes.length})`],
+                  ['dashboard', 'Executive Dashboard'],
+                  ['workflow', 'Workflow Monitor'],
+                  ['reports', 'Reports & Audit'],
+                  ['governance', 'Governance & Policy'],
+                ] as const
+              ).map(([tabKey, tabLabel]) => (
+                <button
+                  key={tabKey}
+                  type="button"
+                  role="tab"
+                  aria-selected={view === tabKey}
+                  className={`sidebar-link ${view === tabKey ? 'is-active' : ''}`}
+                  onClick={() => navigate(tabKey)}
+                >
+                  {tabLabel}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="sidebar-section sidebar-section-bottom">
+            <span className="sidebar-label">Product &amp; Simulators</span>
+            <button
+              type="button"
+              className={`sidebar-link ${view === 'demo' ? 'is-active' : ''}`}
+              aria-current={view === 'demo' ? 'page' : undefined}
+              onClick={() => navigate('demo')}
+            >
+              Intro &amp; Strategy
+            </button>
+            <div className="sidebar-status-card">
+              <strong>Autonomous Gate</strong>
+              <span>Safe · Verified · Auditable</span>
+            </div>
+          </div>
+        </aside>
+
+        <main className="app-main">
+          {view === 'demo' && (
+            <DemoPage
+              onOpenBoard={() => navigate('queue')}
+              onLaunchShowcase={handleLoadStakeholderProject}
+            />
+          )}
+
+          {view === 'dashboard' && (
+            <ExecutiveDashboard
+              changes={changes}
+              onInspectChange={openQueueWithChange}
+              onOpenFilteredQueue={({ status, tier }) => {
+                setQueueFilter(status ?? 'all')
+                setQueueTierFilter(tier ?? 'all')
+                setQueueRepoFilter('all')
+                setQueueQuery('')
+                navigate('queue')
+              }}
+              onReverifyChange={handleReverifyChange}
+              onCompleteChecks={handleCompleteChecks}
+            />
+          )}
+
+          {view === 'workflow' && (
+            <WorkflowMonitor
+              changes={changes}
+              initialSelectedId={selectedId}
+              onInspectChange={openQueueWithChange}
+              onReverifyChange={handleReverifyChange}
+              onCompleteChecks={handleCompleteChecks}
+            />
+          )}
+
+          {view === 'reports' && (
+            <ReportsAuditCenter
+              changes={changes}
+              auditEvents={auditEvents}
+              initialSelectedId={selectedId}
+              onInspectChange={openQueueWithChange}
+            />
+          )}
+
+          {view === 'governance' && (
+            <GovernancePanel
+              changes={changes}
+              shadowRepos={shadowRepos}
+              onToggleShadowRepo={handleToggleShadowRepo}
+              rolloutPhase={rolloutPhase}
+              onChangeRolloutPhase={handleChangeRolloutPhase}
+              onFilterQueueByRepo={(repo) => {
+                setQueueRepoFilter(repo)
+                setQueueFilter('all')
+                setQueueTierFilter('all')
+                setQueueQuery('')
+                navigate('queue')
+              }}
+              onFilterQueueByQuery={(q) => {
+                setQueueQuery(q)
+                setQueueFilter('all')
+                setQueueRepoFilter('all')
+                setQueueTierFilter('all')
+                navigate('queue')
+              }}
+            />
+          )}
+
+          {view === 'queue' && (
+            <AgentConsole
+              changes={changes}
+              selectedId={selectedId}
+              onSelectId={setSelectedId}
+              filter={queueFilter}
+              onFilterChange={setQueueFilter}
+              repoFilter={queueRepoFilter}
+              onRepoFilterChange={setQueueRepoFilter}
+              tierFilter={queueTierFilter}
+              onTierFilterChange={setQueueTierFilter}
+              query={queueQuery}
+              onQueryChange={setQueueQuery}
+              onAddChange={handleAddChange}
+              onResolveChange={handleResolveChange}
+              onReverifyChange={handleReverifyChange}
+              onCompleteChecks={handleCompleteChecks}
+              onLoadShowcase={handleLoadStakeholderProject}
+              onResetDemoPack={handleResetDemoPack}
+            />
+          )}
+        </main>
+      </div>
 
       <footer className="app-footer">
         <p>Built by Nagaraj Yekkala · Powered by Autonomous Review Agents</p>

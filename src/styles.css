@@ -3262,3 +3262,360 @@ select {
     grid-template-columns: 1fr;
   }
 }
+
+
+/* ==========================================================================
+   Step 1: App Shell + Left Sidebar Rail
+   ========================================================================== */
+
+.header-breadcrumb {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-soft);
+  padding-left: 12px;
+  border-left: 1px solid var(--border);
+}
+
+.app-shell {
+  display: grid;
+  grid-template-columns: 228px minmax(0, 1fr);
+  flex: 1;
+  width: 100%;
+  max-width: 1600px;
+  margin: 0 auto;
+}
+
+.app-sidebar {
+  position: sticky;
+  top: 57px;
+  height: calc(100vh - 57px);
+  padding: 20px 14px;
+  border-right: 1px solid var(--border);
+  background: color-mix(in srgb, var(--surface) 60%, transparent);
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 18px;
+}
+
+.sidebar-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.sidebar-section-bottom {
+  padding-top: 14px;
+  border-top: 1px solid var(--border);
+}
+
+.sidebar-label {
+  padding: 0 10px;
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--text-muted);
+}
+
+.sidebar-nav {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.sidebar-link {
+  appearance: none;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-soft);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 550;
+  text-align: left;
+  padding: 9px 11px;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  transition: background var(--speed) var(--ease), color var(--speed) var(--ease),
+    border-color var(--speed) var(--ease);
+}
+
+.sidebar-link:hover {
+  background: var(--surface-2);
+  color: var(--text);
+}
+
+.sidebar-link.is-active {
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 650;
+  border-color: rgba(79, 70, 229, 0.22);
+}
+
+.sidebar-status-card {
+  margin-top: 6px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 11.5px;
+  color: var(--text-soft);
+}
+
+.sidebar-status-card strong {
+  color: var(--text);
+  font-size: 12px;
+}
+
+@media (max-width: 960px) {
+  .app-shell {
+    grid-template-columns: 1fr;
+  }
+
+  .app-sidebar {
+    position: static;
+    height: auto;
+    border-right: 0;
+    border-bottom: 1px solid var(--border);
+    padding: 12px 16px;
+  }
+
+  .sidebar-nav {
+    flex-direction: row;
+    flex-wrap: wrap;
+  }
+
+  .sidebar-status-card {
+    display: none;
+  }
+}
+
+
+/* ==========================================================================
+   Step 2: Compact Review Queue Utility Strip
+   ========================================================================== */
+
+.queue-utility-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  padding: 6px 2px;
+}
+
+.queue-utility-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+
+/* ==========================================================================
+   Step 3: Sticky Detail Header, Compact Meta Strip & Segmented Focus Grid
+   ========================================================================== */
+
+.detail-sticky-header {
+  position: sticky;
+  top: 57px;
+  z-index: 10;
+  background: var(--surface);
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.detail-meta-strip {
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.detail-meta-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  font-size: 12px;
+  color: var(--text-soft);
+}
+
+.detail-meta-chips strong {
+  color: var(--text);
+}
+
+.detail-focus-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.detail-bento-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  align-items: start;
+}
+
+@media (max-width: 960px) {
+  .detail-sticky-header {
+    position: static;
+  }
+
+  .detail-bento-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+
+/* ==========================================================================
+   CodeGuard AI Logo & Brand Styling
+   ========================================================================== */
+
+.brand-button {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  padding: 0;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+}
+
+.brand-svg {
+  width: 30px;
+  height: 30px;
+  flex-shrink: 0;
+}
+
+.brand-ai {
+  background: linear-gradient(135deg, #22d3ee 0%, #6366f1 55%, #a855f7 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  font-weight: 800;
+}
+
+.demo-hero-banner-wrap {
+  width: 100%;
+  border-radius: var(--radius);
+  overflow: hidden;
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-sm);
+  margin-bottom: 14px;
+}
+
+.demo-hero-banner {
+  display: block;
+  width: 100%;
+  max-height: 240px;
+  object-fit: cover;
+  object-position: center;
+}
+
+
+/* ==========================================================================
+   Demo Enhancements: Industry Evidence, Limitations & Retrospective Loop
+   ========================================================================== */
+
+.evidence-stat {
+  display: inline-block;
+  font-size: 24px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  color: var(--accent);
+  margin-bottom: 4px;
+}
+
+.demo-limits-list {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.retro-two-col {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.retro-card {
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.retro-card h4 {
+  margin: 0;
+  font-size: 14px;
+}
+
+.retro-trigger,
+.retro-fix-line,
+.retro-fleet-note {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--text-soft);
+}
+
+.retro-cause-list {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12.5px;
+}
+
+.retro-proof-boxes {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.retro-proof-box {
+  padding: 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+}
+
+.retro-proof-box.is-before {
+  background: var(--high-bg);
+  color: var(--high-fg);
+}
+
+.retro-proof-box.is-after-wait {
+  background: var(--surface);
+  color: var(--text-soft);
+}
+
+.retro-proof-box.is-after-pass {
+  background: var(--low-bg);
+  color: var(--low-fg);
+}
+
+@media (max-width: 820px) {
+  .retro-two-col,
+  .retro-proof-boxes {
+    grid-template-columns: 1fr;
+  }
+}

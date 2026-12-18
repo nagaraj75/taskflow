@@ -243,4 +243,111 @@ describe('ReviewAgent', () => {
     await user.click(screen.getAllByRole('button', { name: 'Active (Allowlisted)' })[0])
     expect(screen.getByRole('button', { name: 'Shadow Only (Paused)' })).toBeInTheDocument()
   })
+
+  it('routes top-level views via left sidebar rail without keeping queue chrome on other pages', async () => {
+    const user = userEvent.setup()
+    render(<App />)
+
+    await user.click(screen.getByRole('tab', { name: 'Executive Dashboard' }))
+    expect(window.location.pathname).toBe('/dashboard')
+    expect(
+      screen.queryByRole('heading', { name: /Autonomous Code Review & Verification/i }),
+    ).not.toBeInTheDocument()
+
+    await user.click(screen.getByRole('tab', { name: 'Workflow Monitor' }))
+    expect(window.location.pathname).toBe('/workflow')
+
+    await user.click(screen.getByRole('tab', { name: 'Reports & Audit' }))
+    expect(window.location.pathname).toBe('/reports')
+
+    await user.click(screen.getByRole('tab', { name: 'Governance & Policy' }))
+    expect(window.location.pathname).toBe('/governance')
+  })
+
+  it('toggles the GitHub Sync drawer on demand and resets queue filters cleanly', async () => {
+    const user = userEvent.setup()
+    render(<App />)
+
+    expect(screen.queryByRole('button', { name: 'Fetch Live GitHub PRs' })).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'GitHub Sync' }))
+    expect(screen.getByRole('button', { name: 'Fetch Live GitHub PRs' })).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Close GitHub Sync' }))
+    expect(screen.queryByRole('button', { name: 'Fetch Live GitHub PRs' })).not.toBeInTheDocument()
+
+    await user.selectOptions(screen.getByLabelText('Filter by repository'), 'ui-portal')
+    expect(screen.getByRole('button', { name: 'Reset Filters' })).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Reset Filters' }))
+    expect(screen.queryByRole('button', { name: 'Reset Filters' })).not.toBeInTheDocument()
+  })
+
+  it('focuses AuditDetailPanel sections using the segmented detail tabs', async () => {
+    const user = userEvent.setup()
+    render(<App />)
+
+    await user.click(screen.getByRole('button', { name: 'Policy & Receipt' }))
+    expect(screen.getByText('Merge / Decision Receipt')).toBeInTheDocument()
+    expect(screen.queryByText('Code Review Agent')).not.toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Video Proof' }))
+    expect(screen.getByRole('button', { name: 'Play Video Proof' })).toBeInTheDocument()
+    expect(screen.queryByText('Merge / Decision Receipt')).not.toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'All Sections' }))
+    expect(screen.getByText('Code Review Agent')).toBeInTheDocument()
+    expect(screen.getByText('Merge / Decision Receipt')).toBeInTheDocument()
+  })
+
+  it('segments Intro & Strategy into Overview, Simulators, and Safety & Controls modes', async () => {
+    const user = userEvent.setup()
+    render(<App />)
+
+    await user.click(screen.getByRole('button', { name: 'Intro & Strategy' }))
+
+    await user.click(screen.getByRole('button', { name: 'Overview & Architecture' }))
+    expect(screen.getByRole('heading', { name: 'Goal of the App' })).toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: 'Backtest Simulator' })).not.toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Policy & ROI Simulators' }))
+    expect(screen.getByRole('heading', { name: 'Backtest Simulator' })).toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: 'Goal of the App' })).not.toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Safety & Controls' }))
+    expect(screen.getByRole('heading', { name: 'Counterfactual Panel' })).toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: 'Backtest Simulator' })).not.toBeInTheDocument()
+  })
+
+  it('renders the CodeGuard AI logo in the header and hero banner on /demo', async () => {
+    const user = userEvent.setup()
+    render(<App />)
+
+    expect(screen.getByRole('button', { name: 'CodeGuard AI Home' })).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Intro & Strategy' }))
+    const banner = screen.getByRole('img', {
+      name: /CodeGuard AI — The AI Agent Reviewer/i,
+    })
+    expect(banner).toHaveAttribute('src', '/codeguard-logo.jpg')
+  })
+
+  it('renders industry evidence, earned autonomy phases, limitations, and interactive retrospective loop on /demo', async () => {
+    const user = userEvent.setup()
+    render(<App />)
+
+    await user.click(screen.getByRole('button', { name: 'Intro & Strategy' }))
+
+    await user.click(screen.getByRole('button', { name: 'Overview & Architecture' }))
+    expect(screen.getByText('89% vs 52%')).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: /Autonomy Tiers & Non-Permitted Boundaries/i })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: /Earned Autonomy Rollout/i })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: /What This Cannot Do Yet/i })).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Safety & Controls' }))
+    expect(
+      screen.getByRole('heading', { name: /Post-Defect Retrospective & Fleet Learning/i }),
+    ).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Run 5x Repeat Proof' }))
+    expect(screen.getByText(/PASSED 5\/5 RUNS/i)).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Prospective Review' }))
+    expect(screen.getByText(/Prospective Pre-Merge Rule:/i)).toBeInTheDocument()
+  })
 })
