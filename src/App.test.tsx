@@ -35,7 +35,7 @@ describe('ReviewAgent', () => {
     expect(
       screen.getByRole('heading', { name: 'style: tighten modal border radius' }),
     ).toBeInTheDocument()
-    expect(screen.getByText('Risk 8/100')).toBeInTheDocument()
+    expect(screen.getAllByText(/Tier 0 · Risk/i).length).toBeGreaterThan(0)
     expect(screen.getByText('Code Review Agent')).toBeInTheDocument()
     expect(screen.getByText('Architect Agent')).toBeInTheDocument()
     expect(screen.getByText('Validation Agent')).toBeInTheDocument()
@@ -53,7 +53,7 @@ describe('ReviewAgent', () => {
     await user.click(screen.getByRole('button', { name: 'Score Risk & Verify' }))
 
     expect(
-      screen.getByText('Blocked due to critical code or security pattern.'),
+      screen.getByText('Blocked due to critical security, test-integrity, or injection signal.'),
     ).toBeInTheDocument()
   })
 

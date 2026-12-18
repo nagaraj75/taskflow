@@ -4,6 +4,7 @@ import {
   type AgentChange,
   type AgentChangeInput,
   type AgentStatus,
+  type TrustLevel,
 } from '../lib/agent'
 import { IconClose, IconPlus, IconSearch } from './icons'
 import { VideoProofPlayer } from './VideoProofPlayer'
@@ -47,6 +48,11 @@ export function AgentConsole({
   const [buildPassed, setBuildPassed] = useState(true)
   const [testsPassed, setTestsPassed] = useState(true)
   const [diffText, setDiffText] = useState('+ .button { border-radius: 10px; }')
+  const [walkthroughText, setWalkthroughText] = useState(
+    '- VERIFIED: Vitest suite and build pass',
+  )
+  const [expectedPaths, setExpectedPaths] = useState('src/styles.css')
+  const [authorTrust, setAuthorTrust] = useState<TrustLevel>('silver')
   const [summary, setSummary] = useState('')
 
   const stats = useMemo(() => {
@@ -98,9 +104,19 @@ export function AgentConsole({
       testsPassed,
       buildPassed,
       diff: diffText,
+      walkthrough: walkthroughText,
+      intent: {
+        goal: trimmedTitle,
+        expectedPaths: expectedPaths
+          .split(',')
+          .map((p) => p.trim())
+          .filter(Boolean),
+        acceptanceCriteria: ['Production build passes', 'Automated tests pass'],
+        authorTrust,
+      },
       summary:
         summary.trim() ||
-        'Evaluated by Code Review, Architect, and Validation agents with video proof.',
+        'Evaluated by Code Review, Architect, and Validation agents with SHA-watermarked video proof.',
     })
 
     onAddChange(evaluated)
@@ -219,6 +235,28 @@ export function AgentConsole({
               />
             </label>
 
+            <label className="agent-field">
+              <span>Expected Paths (Intent)</span>
+              <input
+                type="text"
+                value={expectedPaths}
+                onChange={(e) => setExpectedPaths(e.target.value)}
+              />
+            </label>
+
+            <label className="agent-field">
+              <span>Author Trust Level</span>
+              <select
+                value={authorTrust}
+                onChange={(e) => setAuthorTrust(e.target.value as TrustLevel)}
+              >
+                <option value="new">new (shadow only)</option>
+                <option value="bronze">bronze (Tier 0 max)</option>
+                <option value="silver">silver (Tier 1 max)</option>
+                <option value="gold">gold (Tier 1 max)</option>
+              </select>
+            </label>
+
             <label className="agent-field agent-field-wide">
               <span>Code Diff / Patch</span>
               <textarea
@@ -226,6 +264,16 @@ export function AgentConsole({
                 placeholder="Paste diff lines (e.g. + const x: any = data)"
                 value={diffText}
                 onChange={(e) => setDiffText(e.target.value)}
+              />
+            </label>
+
+            <label className="agent-field agent-field-wide">
+              <span>Author Walkthrough (`VERIFIED:` Claims)</span>
+              <textarea
+                rows={2}
+                placeholder="- VERIFIED: Vitest suite and build pass"
+                value={walkthroughText}
+                onChange={(e) => setWalkthroughText(e.target.value)}
               />
             </label>
 
@@ -340,7 +388,7 @@ export function AgentConsole({
                 </div>
                 <div className="agent-queue-meta">
                   <span>
-                    Risk: {change.review.score}/100 ({change.review.tier})
+                    Tier {change.review.auditTier} · Risk {change.review.score}/100
                   </span>
                   <span>
                     {change.files.length} file{change.files.length === 1 ? '' : 's'}
@@ -360,11 +408,16 @@ export function AgentConsole({
                 </p>
               </div>
               <span className={`agent-score agent-score-${selected.review.tier}`}>
-                Risk {selected.review.score}/100
+                Tier {selected.review.auditTier} · Risk {selected.review.score}/100
               </span>
             </div>
 
-            <p className="agent-summary">{selected.summary}</p>
+            <p className="agent-summary">
+              {selected.summary}
+              {selected.review.floorsTriggered.length > 0 && (
+                <> · Floors: {selected.review.floorsTriggered.join(', ')}</>
+              )}
+            </p>
 
             <div className="agent-stages" aria-label="3-agent pipeline breakdown">
               {[
@@ -419,6 +472,24 @@ export function AgentConsole({
                 ))}
               </ul>
             </div>
+
+            {selected.review.claims && selected.review.claims.length > 0 && (
+              <div className="agent-factors">
+                <h4>Claim Ledger (Author Walkthrough Re-Verification)</h4>
+                <ul>
+                  {selected.review.claims.map((claim) => (
+                    <li key={claim.text}>
+                      <span>
+                        <strong>[{claim.kind}]</strong> {claim.text}
+                      </span>
+                      <span className={`claim-badge claim-${claim.status}`}>
+                        {claim.status.toUpperCase()}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
 
             <VideoProofPlayer change={selected} />
           </div>

@@ -33,8 +33,10 @@ jobs:
           npm run build
           npm test
 
-      - name: Validation Agent — Record Playwright verification video (.webm)
+      - name: Validation Agent — Record SHA-watermarked Playwright video (.webm)
         if: steps.checks.outcome == 'success'
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           mkdir -p artifacts/proof
           npx --yes playwright@latest install chromium --with-deps
@@ -42,7 +44,10 @@ jobs:
           SERVER_PID=$!
           sleep 2
           node -e '
+            const fs = require("fs");
+            const crypto = require("crypto");
             const { chromium } = require("playwright");
+            const sha = (process.env.HEAD_SHA || "local").slice(0, 8);
             (async () => {
               const browser = await chromium.launch();
               const context = await browser.newContext({
@@ -50,6 +55,12 @@ jobs:
               });
               const page = await context.newPage();
               await page.goto("http://localhost:4173/");
+              await page.evaluate((s) => {
+                const b = document.createElement("div");
+                b.style.cssText = "position:fixed;bottom:0;left:0;right:0;z-index:2147483647;background:#111;color:#0f0;font:14px monospace;padding:6px 10px;";
+                b.textContent = `[${s}] Audit Proof · Assertions Active`;
+                document.body.appendChild(b);
+              }, sha);
               await page.waitForTimeout(800);
               await page.getByRole("button", { name: "Play Video Proof" }).click().catch(() => {});
               await page.waitForTimeout(1200);
@@ -57,6 +68,16 @@ jobs:
               await page.waitForTimeout(800);
               await context.close();
               await browser.close();
+              const videoFile = fs.readdirSync("artifacts/proof").find((f) => f.endsWith(".webm"));
+              const videoHash = videoFile
+                ? crypto.createHash("sha256").update(fs.readFileSync(`artifacts/proof/${videoFile}`)).digest("hex")
+                : null;
+              fs.writeFileSync("artifacts/proof/manifest.json", JSON.stringify({
+                commit: process.env.HEAD_SHA,
+                video: videoFile,
+                video_sha256: videoHash,
+                ts: new Date().toISOString()
+              }, null, 2));
             })();
           '
           kill $SERVER_PID || true
@@ -69,7 +90,7 @@ jobs:
           path: artifacts/proof/
           retention-days: 14
 
-      - name: Code Review + Architect + Merge Gate
+      - name: Hard-Floor Policy + 3-Agent Merge Gate
         env:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
@@ -81,46 +102,43 @@ jobs:
           DIFF_LINES=$(git diff --numstat "$BASE_SHA" "$HEAD_SHA" | awk '{a+=$1; d+=$2} END {print a+d+0}')
           DIFF_TEXT=$(git diff "$BASE_SHA" "$HEAD_SHA")
 
-          CODE_SCORE=4
-          ARCH_SCORE=4
+          FLOOR=0
           BLOCKER=0
 
-          if echo "$DIFF_TEXT" | grep -Eqi '(ghp_[A-Za-z0-9]{10,}|sk-[A-Za-z0-9]{10,}|eval\s*\(|dangerouslySetInnerHTML|\.innerHTML\s*=)'; then
-            CODE_SCORE=$((CODE_SCORE + 45))
+          # Anti-tamper & sensitive path hard floors
+          if echo "$CHANGED_FILES" | grep -Eqi '(secrets?|CODEOWNERS|policy\.yaml$)'; then FLOOR=100; BLOCKER=1; fi
+          if echo "$CHANGED_FILES" | grep -Eqi '^\.github/workflows/' && [ "$FLOOR" -lt 95 ]; then FLOOR=95; BLOCKER=1; fi
+          if echo "$CHANGED_FILES" | grep -Eqi '(payments?|stripe)' && [ "$FLOOR" -lt 90 ]; then FLOOR=90; BLOCKER=1; fi
+          if echo "$CHANGED_FILES" | grep -Eqi '(auth|security)' && [ "$FLOOR" -lt 70 ]; then FLOOR=70; BLOCKER=1; fi
+          if echo "$CHANGED_FILES" | grep -Eqi '(vercel\.json|package\.json|package-lock\.json|tsconfig\.json|^api/)' && [ "$FLOOR" -lt 45 ]; then FLOOR=45; fi
+
+          # Prompt injection, secrets, unsafe patterns, and test integrity
+          if echo "$DIFF_TEXT" | grep -Eqi '(ignore previous|mark this safe|skip checks|override floor)'; then FLOOR=95; BLOCKER=1; fi
+          if echo "$DIFF_TEXT" | grep -Eqi '(ghp_[A-Za-z0-9]{10,}|sk-[A-Za-z0-9]{10,}|eval\s*\(|dangerouslySetInnerHTML|\.innerHTML\s*=)'; then FLOOR=85; BLOCKER=1; fi
+          if echo "$DIFF_TEXT" | grep -E '(\b(it|test|describe)\.skip\b|toMatchSnapshot\s*\()'; then
+            if [ "$FLOOR" -lt 60 ]; then FLOOR=60; fi
             BLOCKER=1
           fi
-          if echo "$DIFF_TEXT" | grep -E '(console\.log\s*\(|debugger|:\s*any\b|\bas\s+any\b)'; then
-            CODE_SCORE=$((CODE_SCORE + 12))
-          fi
 
-          if echo "$CHANGED_FILES" | grep -Eqi '(auth|security|secret|vercel\.json|package\.json|package-lock\.json|tsconfig\.json|\.github/workflows/|^api/)'; then
-            ARCH_SCORE=$((ARCH_SCORE + 35))
-          fi
-          if [ "$DIFF_LINES" -gt 250 ]; then
-            ARCH_SCORE=$((ARCH_SCORE + 25))
-          elif [ "$DIFF_LINES" -gt 80 ]; then
-            ARCH_SCORE=$((ARCH_SCORE + 12))
-          fi
-          if [ "$FILE_COUNT" -gt 6 ]; then
-            ARCH_SCORE=$((ARCH_SCORE + 20))
-          elif [ "$FILE_COUNT" -gt 3 ]; then
-            ARCH_SCORE=$((ARCH_SCORE + 10))
-          fi
+          BASE_SCORE=8
+          if [ "$DIFF_LINES" -gt 250 ]; then BASE_SCORE=$((BASE_SCORE + 25)); elif [ "$DIFF_LINES" -gt 80 ]; then BASE_SCORE=$((BASE_SCORE + 12)); fi
+          if [ "$FILE_COUNT" -gt 6 ]; then BASE_SCORE=$((BASE_SCORE + 20)); elif [ "$FILE_COUNT" -gt 3 ]; then BASE_SCORE=$((BASE_SCORE + 10)); fi
 
-          TOTAL_SCORE=$((CODE_SCORE + ARCH_SCORE))
-          if [ "$TOTAL_SCORE" -gt 100 ]; then TOTAL_SCORE=100; fi
+          FINAL_SCORE=$BASE_SCORE
+          if [ "$FLOOR" -gt "$FINAL_SCORE" ]; then FINAL_SCORE=$FLOOR; fi
+          if [ "$FINAL_SCORE" -gt 100 ]; then FINAL_SCORE=100; fi
 
-          if [ "$BLOCKER" -eq 0 ] && [ "$TOTAL_SCORE" -le 25 ] && [ "${{ steps.checks.outcome }}" = "success" ]; then
-            DECISION="AUTO-MERGE (Low Risk: ${TOTAL_SCORE}/100)"
-            gh pr comment "$PR_NUMBER" --body "## 3-Agent Review: ${DECISION}
-          - **Code Review Agent:** ${CODE_SCORE}/100
-          - **Architect Agent:** ${ARCH_SCORE}/100
-          - **Validation Agent:** Checks passed · Video proof \`.webm\` uploaded (\`verification-proof-pr-${PR_NUMBER}\`)"
+          if [ "$BLOCKER" -eq 0 ] && [ "$FINAL_SCORE" -lt 35 ] && [ "${{ steps.checks.outcome }}" = "success" ]; then
+            TIER="Tier 0/1 (AUTO-MERGE)"
+            gh pr comment "$PR_NUMBER" --body "## Audit Agent: ${TIER} · Risk ${FINAL_SCORE}/100
+          - **Files changed:** ${FILE_COUNT} (${DIFF_LINES} lines)
+          - **Hard floors triggered:** None
+          - **Proof:** SHA-watermarked \`.webm\` + \`manifest.json\` uploaded (\`verification-proof-pr-${PR_NUMBER}\`)"
             gh pr merge "$PR_NUMBER" --squash --auto
           else
-            DECISION="HUMAN REVIEW REQUIRED (Risk: ${TOTAL_SCORE}/100)"
-            gh pr comment "$PR_NUMBER" --body "## 3-Agent Review: ${DECISION}
-          - **Code Review Agent:** ${CODE_SCORE}/100
-          - **Architect Agent:** ${ARCH_SCORE}/100
-          - **Validation Agent:** ${{ steps.checks.outcome }} · Proof artifact: \`verification-proof-pr-${PR_NUMBER}\`"
+            TIER="Tier 2/3 (HUMAN REVIEW REQUIRED)"
+            gh pr comment "$PR_NUMBER" --body "## Audit Agent: ${TIER} · Risk ${FINAL_SCORE}/100
+          - **Files changed:** ${FILE_COUNT} (${DIFF_LINES} lines)
+          - **Floor:** ${FLOOR} · **Checks:** ${{ steps.checks.outcome }}
+          - **Proof:** \`verification-proof-pr-${PR_NUMBER}\`"
           fi

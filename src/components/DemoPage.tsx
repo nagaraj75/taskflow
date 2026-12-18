@@ -14,6 +14,7 @@ interface DemoPageProps {
 const SAMPLE_SCENARIOS: AgentChangeInput[] = [
   {
     id: 'sim-low',
+    commitSha: 'd3m00001',
     title: 'style: adjust button hover contrast',
     author: 'review-agent[bot]',
     branch: 'agent/button-contrast',
@@ -23,10 +24,18 @@ const SAMPLE_SCENARIOS: AgentChangeInput[] = [
     testsPassed: true,
     buildPassed: true,
     diff: '+ .button:hover { opacity: 0.92; }',
-    summary: 'Small CSS-only change with passing build and tests.',
+    walkthrough: '- VERIFIED: Vitest suite and build pass\n- VERIFIED: Only styles.css changed',
+    intent: {
+      goal: 'Adjust button hover contrast',
+      expectedPaths: ['src/styles.css'],
+      acceptanceCriteria: ['Contrast updated', 'Build and tests pass'],
+      authorTrust: 'silver',
+    },
+    summary: 'Tier 0 low-risk CSS change matching intent and confirmed claims.',
   },
   {
     id: 'sim-med',
+    commitSha: 'd3m00002',
     title: 'feat: update Vercel routing and API handler',
     author: 'review-agent[bot]',
     branch: 'agent/vercel-api-route',
@@ -36,10 +45,18 @@ const SAMPLE_SCENARIOS: AgentChangeInput[] = [
     testsPassed: true,
     buildPassed: true,
     diff: '+ const token: any = req.headers.authorization',
-    summary: 'Touches deployment config, API routes, and uses `any`.',
+    walkthrough: '- VERIFIED: Only vercel.json changed\n- VERIFIED: Vitest suite passes',
+    intent: {
+      goal: 'Update Vercel rewrite rule',
+      expectedPaths: ['vercel.json'],
+      acceptanceCriteria: ['API routes bypass SPA rewrite'],
+      authorTrust: 'silver',
+    },
+    summary: 'Scope creep refutes author claim (floor >= 75) and triggers API boundary floor.',
   },
   {
     id: 'sim-fail',
+    commitSha: 'd3m00003',
     title: 'fix: dynamic template evaluation',
     author: 'review-agent[bot]',
     branch: 'agent/unsafe-eval',
@@ -49,30 +66,31 @@ const SAMPLE_SCENARIOS: AgentChangeInput[] = [
     testsPassed: true,
     buildPassed: true,
     diff: '+ return eval(rawPayload)',
-    summary: 'Code Review Agent blocks unsafe eval() pattern immediately.',
+    walkthrough: '- VERIFIED: Vitest suite passes',
+    summary: 'Code Review Agent blocks unsafe eval() pattern immediately (floor >= 75).',
   },
 ]
 
 const FEATURES = [
   {
-    title: 'Code Review Agent',
+    title: '3-Agent Pipeline + Hard Floors',
     description:
-      'Inspects diffs for hardcoded secrets, eval/HTML injection, TypeScript `any` escapes, debug leftovers, and missing tests.',
+      'Code Review, Architect, and Validation agents compute a sigmoid risk score capped by deterministic hard floors (auth, payments, secrets, test weakening).',
   },
   {
-    title: 'Architect Agent',
+    title: 'Claim Ledger (VERIFIED: Re-Verification)',
     description:
-      'Detects sensitive config/API paths, UI-to-storage/network boundary leaks, and cross-module blast radius.',
+      'Extracts every VERIFIED: claim from the author walkthrough and independently confirms or refutes it (refuted claims force floor >= 75).',
   },
   {
-    title: 'Validation Agent & Auto-Merge',
+    title: '4-Tier Policy & Trust Ladder',
     description:
-      'Runs build and test checks, enforces the fail-closed gate, and auto-merges low-risk changes (<= 25/100) with zero blockers.',
+      'Tier 0/1 auto-merges low-risk updates (with canary), while Tier 2/3 escalates to humans; author trust caps autonomy.',
   },
   {
-    title: 'Playwright Video Proof',
+    title: 'SHA-Watermarked Playwright Proof',
     description:
-      'Records a headless Chromium .webm walkthrough in CI and attaches the verification timeline to every PR.',
+      'Records a headless Chromium .webm walkthrough stamped with the head commit SHA and backed by build/test assertions.',
   },
 ]
 
@@ -257,11 +275,16 @@ export function DemoPage({ onOpenBoard, onLaunchShowcase }: DemoPageProps) {
                   </p>
                 </div>
                 <span className={`agent-score agent-score-${selected.review.tier}`}>
-                  Risk {selected.review.score}/100
+                  Tier {selected.review.auditTier} · Risk {selected.review.score}/100
                 </span>
               </div>
 
-              <p className="agent-summary">{selected.summary}</p>
+              <p className="agent-summary">
+                {selected.summary}
+                {selected.review.floorsTriggered.length > 0 && (
+                  <> · Floors: {selected.review.floorsTriggered.join(', ')}</>
+                )}
+              </p>
 
               <div className="agent-stages" aria-label="3-agent pipeline breakdown">
                 {[
@@ -294,6 +317,24 @@ export function DemoPage({ onOpenBoard, onLaunchShowcase }: DemoPageProps) {
                   ))}
                 </ul>
               </div>
+
+              {selected.review.claims && selected.review.claims.length > 0 && (
+                <div className="agent-factors">
+                  <h4>Claim Ledger (Author Walkthrough Re-Verification)</h4>
+                  <ul>
+                    {selected.review.claims.map((claim) => (
+                      <li key={claim.text}>
+                        <span>
+                          <strong>[{claim.kind}]</strong> {claim.text}
+                        </span>
+                        <span className={`claim-badge claim-${claim.status}`}>
+                          {claim.status.toUpperCase()}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
 
               <div className="agent-video-box">
                 <div className="agent-video-head">

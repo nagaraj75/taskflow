@@ -67,14 +67,12 @@ export function VideoProofPlayer({ change }: VideoProofPlayerProps) {
             {change.videoProofSteps[stepIndex]}
           </div>
           <div className="agent-video-meta">
-            <span>Files: {change.files.join(', ')}</span>
             <span>
-              Decision:{' '}
-              {change.status === 'auto-merged'
-                ? 'AUTO-MERGED'
-                : change.status === 'awaiting-human'
-                  ? 'ESCALATED TO HUMAN'
-                  : 'BLOCKED'}
+              SHA: {change.commitSha ?? change.id.slice(0, 8)} · Assertions:{' '}
+              {change.criteriaProven}/{change.criteriaTotal} proven
+            </span>
+            <span>
+              Tier {change.review.auditTier} ({change.review.action})
             </span>
           </div>
         </div>
