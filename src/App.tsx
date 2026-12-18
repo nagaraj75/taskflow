@@ -1,12 +1,19 @@
 import { useEffect, useState } from 'react'
 import {
+  createAuditEvent,
   loadAgentChanges,
+  loadAuditEvents,
   saveAgentChanges,
+  saveAuditEvents,
+  seedAgentChanges,
+  seedInitialAuditEvents,
   seedStakeholderProject,
   type AgentChange,
+  type AuditEvent,
 } from './lib/agent'
 import { useTheme } from './hooks/useTheme'
 import { AgentConsole } from './components/AgentConsole'
+import type { ResolutionMeta } from './components/AuditDetailPanel'
 import { DemoPage } from './components/DemoPage'
 import { IconMoon, IconSun } from './components/icons'
 
@@ -19,11 +26,16 @@ function viewFromPath(pathname: string): ViewMode {
 export default function App() {
   const [view, setView] = useState<ViewMode>(() => viewFromPath(window.location.pathname))
   const [changes, setChanges] = useState<AgentChange[]>(() => loadAgentChanges())
+  const [auditEvents, setAuditEvents] = useState<AuditEvent[]>(() => loadAuditEvents(changes))
   const { theme, toggle: toggleTheme } = useTheme()
 
   useEffect(() => {
     saveAgentChanges(changes)
   }, [changes])
+
+  useEffect(() => {
+    saveAuditEvents(auditEvents)
+  }, [auditEvents])
 
   useEffect(() => {
     const onPopState = () => setView(viewFromPath(window.location.pathname))
@@ -41,25 +53,94 @@ export default function App() {
 
   function handleAddChange(change: AgentChange) {
     setChanges((prev) => [change, ...prev])
+    setAuditEvents((prev) => [
+      createAuditEvent({
+        actor: change.isDemo ? 'ReviewAgent Evaluator' : 'GitHub Sync',
+        action: 'change_evaluated',
+        objectRef: `${change.repoLabel}#${change.prDisplayNumber ?? change.id}`,
+        before: 'submitted',
+        after: change.status,
+        reason: `Risk ${change.review.score}/100 (Tier ${change.review.auditTier}): ${change.summary}`,
+        correlationId: `SHA-${change.commitSha ?? change.id}`,
+      }),
+      ...prev,
+    ])
   }
 
-  function handleResolveChange(id: string, nextStatus: 'auto-merged' | 'rejected') {
+  async function handleResolveChange(
+    id: string,
+    nextStatus: 'auto-merged' | 'rejected',
+    meta?: ResolutionMeta,
+  ) {
+    const change = changes.find((item) => item.id === id)
+    if (!change) return
+
+    if (nextStatus === 'auto-merged' && change.repo && change.prNumber && !change.isDemo) {
+      const res = await fetch('/api/merge', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Idempotency-Key': `${change.repo}#${change.prNumber}@${change.commitSha ?? change.id}`,
+        },
+        body: JSON.stringify({
+          repo: change.repo,
+          prNumber: change.prNumber,
+          commitTitle: `ReviewAgent merge PR #${change.prNumber}`,
+          sha: change.commitSha,
+        }),
+      })
+      const data = (await res.json().catch(() => null)) as { error?: string } | null
+      if (!res.ok) {
+        throw new Error(data?.error || `Merge failed (${res.status})`)
+      }
+    }
+
+    const isCanaryRevert = nextStatus === 'rejected' && change.status === 'auto-merged'
     setChanges((prev) =>
       prev.map((item) =>
         item.id === id
           ? {
               ...item,
               status: nextStatus,
-              canaryStatus: nextStatus === 'rejected' && item.status === 'auto-merged' ? 'auto-reverted' : item.canaryStatus,
+              canaryStatus: isCanaryRevert ? 'auto-reverted' : item.canaryStatus,
               mergedAt: nextStatus === 'auto-merged' ? new Date().toISOString() : null,
             }
           : item,
       ),
     )
+    setAuditEvents((prev) => [
+      createAuditEvent({
+        actor: meta?.actor || (isCanaryRevert ? 'Canary Monitor' : 'Human Reviewer'),
+        action: isCanaryRevert
+          ? 'canary_auto_revert'
+          : nextStatus === 'auto-merged'
+            ? 'human_approve_merge'
+            : 'human_reject',
+        objectRef: `${change.repoLabel}#${change.prDisplayNumber ?? change.id}`,
+        before: change.status,
+        after: isCanaryRevert ? 'auto-reverted' : nextStatus,
+        reason:
+          meta?.reason ||
+          (isCanaryRevert
+            ? 'Simulated canary error spike triggered auto-revert'
+            : 'Human resolution recorded'),
+        correlationId: `SHA-${change.commitSha ?? change.id}`,
+      }),
+      ...prev,
+    ])
   }
 
   function handleLoadStakeholderProject() {
-    setChanges(seedStakeholderProject())
+    const next = seedStakeholderProject()
+    setChanges(next)
+    setAuditEvents(seedInitialAuditEvents(next))
+    navigate('agent')
+  }
+
+  function handleResetDemoPack() {
+    const next = seedAgentChanges()
+    setChanges(next)
+    setAuditEvents(seedInitialAuditEvents(next))
     navigate('agent')
   }
 
@@ -114,9 +195,11 @@ export default function App() {
         ) : (
           <AgentConsole
             changes={changes}
+            auditEvents={auditEvents}
             onAddChange={handleAddChange}
             onResolveChange={handleResolveChange}
             onLoadShowcase={handleLoadStakeholderProject}
+            onResetDemoPack={handleResetDemoPack}
           />
         )}
       </main>

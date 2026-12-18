@@ -1,23 +1,38 @@
 import { useMemo, useState, type FormEvent } from 'react'
 import {
+  AGENT_STATUS_LABELS,
   applyModuleRiskBudget,
   evaluateAgentChange,
   type AgentChange,
   type AgentChangeInput,
   type AgentStatus,
+  type AuditEvent,
+  type AuditTier,
   type TrustLevel,
 } from '../lib/agent'
-import { AuditDetailPanel } from './AuditDetailPanel'
+import { AuditDetailPanel, type ResolutionMeta } from './AuditDetailPanel'
+import { ExecutiveDashboard } from './ExecutiveDashboard'
+import { GovernancePanel } from './GovernancePanel'
+import { ReportsAuditCenter } from './ReportsAuditCenter'
+import { WorkflowMonitor } from './WorkflowMonitor'
 import { IconClose, IconPlus, IconSearch } from './icons'
 
 interface AgentConsoleProps {
   changes: AgentChange[]
+  auditEvents: AuditEvent[]
   onAddChange: (change: AgentChange) => void
-  onResolveChange: (id: string, nextStatus: 'auto-merged' | 'rejected') => void
+  onResolveChange: (
+    id: string,
+    nextStatus: 'auto-merged' | 'rejected',
+    meta?: ResolutionMeta,
+  ) => void | Promise<void>
   onLoadShowcase: () => void
+  onResetDemoPack: () => void
 }
 
 type StatusFilter = 'all' | AgentStatus
+type ConsoleTab = 'queue' | 'dashboard' | 'workflow' | 'reports' | 'governance'
+type SortOrder = 'newest' | 'risk-desc' | 'risk-asc' | 'pr-desc'
 
 const QUICK_SCENARIOS: Array<{ label: string; input: Omit<AgentChangeInput, 'id' | 'author'> }> = [
   {
@@ -102,12 +117,18 @@ const QUICK_SCENARIOS: Array<{ label: string; input: Omit<AgentChangeInput, 'id'
 
 export function AgentConsole({
   changes,
+  auditEvents,
   onAddChange,
   onResolveChange,
   onLoadShowcase,
+  onResetDemoPack,
 }: AgentConsoleProps) {
+  const [workspaceTab, setWorkspaceTab] = useState<ConsoleTab>('queue')
   const [selectedId, setSelectedId] = useState<string>(changes[0]?.id ?? '')
   const [filter, setFilter] = useState<StatusFilter>('all')
+  const [repoFilter, setRepoFilter] = useState<string>('all')
+  const [tierFilter, setTierFilter] = useState<'all' | AuditTier>('all')
+  const [sortOrder, setSortOrder] = useState<SortOrder>('newest')
   const [query, setQuery] = useState('')
   const [showForm, setShowForm] = useState(false)
 
@@ -135,22 +156,45 @@ export function AgentConsole({
     const autoMerged = changes.filter((c) => c.status === 'auto-merged').length
     const awaitingHuman = changes.filter((c) => c.status === 'awaiting-human').length
     const rejected = changes.filter((c) => c.status === 'rejected').length
+    const pendingChecks = changes.filter((c) => c.status === 'checks-pending').length
+    const reverify = changes.filter((c) => c.status === 'reverify').length
     const autoRate = total > 0 ? Math.round((autoMerged / total) * 100) : 0
-    return { total, autoMerged, awaitingHuman, rejected, autoRate }
+    return { total, autoMerged, awaitingHuman, rejected, pendingChecks, reverify, autoRate }
   }, [changes])
+
+  const repoOptions = useMemo(
+    () => ['all', ...Array.from(new Set(changes.map((c) => c.repoLabel)))],
+    [changes],
+  )
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase()
-    return changes.filter((change) => {
+    const list = changes.filter((change) => {
       if (filter !== 'all' && change.status !== filter) return false
+      if (repoFilter !== 'all' && change.repoLabel !== repoFilter) return false
+      if (tierFilter !== 'all' && change.review.auditTier !== tierFilter) return false
       if (!q) return true
       return (
         change.title.toLowerCase().includes(q) ||
         change.branch.toLowerCase().includes(q) ||
+        change.repoLabel.toLowerCase().includes(q) ||
+        change.authorDisplay.toLowerCase().includes(q) ||
+        String(change.prDisplayNumber ?? '').includes(q) ||
         change.files.some((f) => f.toLowerCase().includes(q))
       )
     })
-  }, [changes, filter, query])
+
+    if (sortOrder === 'risk-desc') {
+      return [...list].sort((a, b) => b.review.score - a.review.score)
+    }
+    if (sortOrder === 'risk-asc') {
+      return [...list].sort((a, b) => a.review.score - b.review.score)
+    }
+    if (sortOrder === 'pr-desc') {
+      return [...list].sort((a, b) => (b.prDisplayNumber ?? 0) - (a.prDisplayNumber ?? 0))
+    }
+    return list
+  }, [changes, filter, query, repoFilter, sortOrder, tierFilter])
 
   const selected =
     filtered.find((c) => c.id === selectedId) ??
@@ -178,6 +222,8 @@ export function AgentConsole({
       deletions: Math.max(0, Number(deletions) || 0),
       testsPassed,
       buildPassed,
+      checkStatus: buildPassed && testsPassed ? 'pass' : 'fail',
+      checksVerified: true,
       diff: diffText,
       walkthrough: walkthroughText,
       intent: {
@@ -238,6 +284,18 @@ export function AgentConsole({
             <strong>{stats.autoMerged}</strong> auto-merged ·{' '}
             <strong>{stats.awaitingHuman}</strong> awaiting human ·{' '}
             <strong>{stats.rejected}</strong> blocked
+            {stats.pendingChecks > 0 && (
+              <>
+                {' '}
+                · <strong>{stats.pendingChecks}</strong> checks pending
+              </>
+            )}
+            {stats.reverify > 0 && (
+              <>
+                {' '}
+                · <strong>{stats.reverify}</strong> re-verify
+              </>
+            )}
           </p>
         </div>
 
@@ -259,8 +317,23 @@ export function AgentConsole({
             type="button"
             className="button button-secondary"
             onClick={() => {
+              onResetDemoPack()
+              setFilter('all')
+              setRepoFilter('all')
+              setTierFilter('all')
+              setQuery('')
+            }}
+          >
+            Load Demo Pack
+          </button>
+          <button
+            type="button"
+            className="button button-secondary"
+            onClick={() => {
               onLoadShowcase()
               setFilter('all')
+              setRepoFilter('all')
+              setTierFilter('all')
               setQuery('')
             }}
           >
@@ -269,13 +342,79 @@ export function AgentConsole({
           <button
             type="button"
             className="button button-primary"
-            onClick={() => setShowForm((prev) => !prev)}
+            onClick={() => {
+              setWorkspaceTab('queue')
+              setShowForm((prev) => !prev)
+            }}
           >
             <IconPlus />
             {showForm ? 'Close Form' : 'Run Agent on Change'}
           </button>
         </div>
       </section>
+
+      <div className="console-subnav" role="tablist" aria-label="Console Views">
+        {(
+          [
+            ['queue', `Review Queue (${changes.length})`],
+            ['dashboard', 'Executive Dashboard'],
+            ['workflow', 'Workflow Monitor'],
+            ['reports', 'Reports & Audit'],
+            ['governance', 'Governance & Policy'],
+          ] as const
+        ).map(([tabKey, tabLabel]) => (
+          <button
+            key={tabKey}
+            type="button"
+            role="tab"
+            aria-selected={workspaceTab === tabKey}
+            className={`console-tab ${workspaceTab === tabKey ? 'is-active' : ''}`}
+            onClick={() => setWorkspaceTab(tabKey)}
+          >
+            {tabLabel}
+          </button>
+        ))}
+      </div>
+
+      {workspaceTab === 'dashboard' && (
+        <ExecutiveDashboard
+          changes={changes}
+          onInspectChange={(id) => {
+            setSelectedId(id)
+            setFilter('all')
+            setRepoFilter('all')
+            setTierFilter('all')
+            setWorkspaceTab('queue')
+          }}
+        />
+      )}
+
+      {workspaceTab === 'workflow' && (
+        <WorkflowMonitor
+          changes={changes}
+          initialSelectedId={selected?.id}
+          onInspectChange={(id) => {
+            setSelectedId(id)
+            setFilter('all')
+            setRepoFilter('all')
+            setTierFilter('all')
+            setWorkspaceTab('queue')
+          }}
+        />
+      )}
+
+      {workspaceTab === 'reports' && (
+        <ReportsAuditCenter
+          changes={changes}
+          auditEvents={auditEvents}
+          initialSelectedId={selected?.id}
+        />
+      )}
+
+      {workspaceTab === 'governance' && <GovernancePanel changes={changes} />}
+
+      {workspaceTab === 'queue' && (
+        <>
 
       <div className="github-sync-bar">
         <label className="github-sync-label">
@@ -300,6 +439,9 @@ export function AgentConsole({
             {syncStatus}
           </span>
         )}
+        <span className="github-sync-note">
+          Check status is read from GitHub; unknown is never treated as a pass.
+        </span>
       </div>
 
       <div className="quick-scenarios" role="group" aria-label="Quick test scenarios">
@@ -479,7 +621,7 @@ export function AgentConsole({
             type="search"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search PRs, branches, or files…"
+            placeholder="Search PR #, title, repo, branches, or files…"
             aria-label="Search agent changes"
           />
           {query && (
@@ -494,12 +636,53 @@ export function AgentConsole({
           )}
         </div>
 
+        <div className="queue-select-filters">
+          <select
+            aria-label="Filter by repository"
+            value={repoFilter}
+            onChange={(e) => setRepoFilter(e.target.value)}
+          >
+            {repoOptions.map((repo) => (
+              <option key={repo} value={repo}>
+                {repo === 'all' ? 'All Repositories' : repo}
+              </option>
+            ))}
+          </select>
+
+          <select
+            aria-label="Filter by tier"
+            value={String(tierFilter)}
+            onChange={(e) =>
+              setTierFilter(e.target.value === 'all' ? 'all' : (Number(e.target.value) as AuditTier))
+            }
+          >
+            <option value="all">All Tiers</option>
+            <option value="0">Tier 0</option>
+            <option value="1">Tier 1</option>
+            <option value="2">Tier 2</option>
+            <option value="3">Tier 3</option>
+          </select>
+
+          <select
+            aria-label="Sort review queue"
+            value={sortOrder}
+            onChange={(e) => setSortOrder(e.target.value as SortOrder)}
+          >
+            <option value="newest">Sort: Default Order</option>
+            <option value="risk-desc">Sort: Risk High → Low</option>
+            <option value="risk-asc">Sort: Risk Low → High</option>
+            <option value="pr-desc">Sort: PR # Desc</option>
+          </select>
+        </div>
+
         <div className="agent-filters" role="group" aria-label="Filter by status">
           {(
             [
               ['all', 'All'],
               ['auto-merged', 'Auto-merged'],
               ['awaiting-human', 'Needs human'],
+              ['checks-pending', 'Checks pending'],
+              ['reverify', 'Re-verify'],
               ['rejected', 'Blocked'],
             ] as const
           ).map(([key, label]) => (
@@ -529,19 +712,16 @@ export function AgentConsole({
                 <div className="agent-queue-top">
                   <span className="agent-queue-title">{change.title}</span>
                   <span className={`agent-status agent-status-${change.status}`}>
-                    {change.status === 'auto-merged'
-                      ? 'Auto-merged'
-                      : change.status === 'awaiting-human'
-                        ? 'Needs human'
-                        : 'Blocked'}
+                    {AGENT_STATUS_LABELS[change.status]}
                   </span>
                 </div>
                 <div className="agent-queue-meta">
                   <span>
-                    Tier {change.review.auditTier} · Risk {change.review.score}/100
+                    {change.prDisplayNumber ? `#${change.prDisplayNumber} · ` : ''}
+                    {change.repoLabel} · T{change.review.auditTier} · Risk {change.review.score}/100
                   </span>
                   <span>
-                    {change.files.length} file{change.files.length === 1 ? '' : 's'}
+                    {change.currentStage} · {change.files.length} file{change.files.length === 1 ? '' : 's'}
                   </span>
                 </div>
               </button>
@@ -554,6 +734,8 @@ export function AgentConsole({
         <div className="demo-callout">
           <p>No agent changes match your current filter.</p>
         </div>
+      )}
+        </>
       )}
     </div>
   )

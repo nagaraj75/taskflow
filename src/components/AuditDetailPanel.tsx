@@ -1,17 +1,42 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import {
-  buildSignedReviewReceipt,
+  buildMergeReceipt,
+  buildReviewReceipt,
   formatEvidencePackMarkdown,
   type AgentChange,
 } from '../lib/agent'
+import { downloadReportFile } from '../lib/reports'
 import { VideoProofPlayer } from './VideoProofPlayer'
+
+export interface ResolutionMeta {
+  actor: string
+  reason: string
+}
 
 interface AuditDetailPanelProps {
   change: AgentChange
-  onResolveChange?: (id: string, nextStatus: 'auto-merged' | 'rejected') => void
+  onResolveChange?: (
+    id: string,
+    nextStatus: 'auto-merged' | 'rejected',
+    meta?: ResolutionMeta,
+  ) => void | Promise<void>
 }
 
 function verdictCopy(change: AgentChange): { label: string; detail: string; tone: string } {
+  if (change.status === 'checks-pending') {
+    return {
+      label: `CHECKS PENDING · Tier ${change.review.auditTier}`,
+      detail: 'Required checks are queued or running; merge waits for a verified pass.',
+      tone: 'medium',
+    }
+  }
+  if (change.status === 'reverify') {
+    return {
+      label: `RE-VERIFY · Tier ${change.review.auditTier}`,
+      detail: 'Check status is unknown or unverified for the reviewed SHA; merge is held until evidence is re-verified.',
+      tone: 'medium',
+    }
+  }
   if (change.status === 'rejected') {
     return {
       label: `BLOCKED · Tier ${change.review.auditTier}`,
@@ -23,7 +48,7 @@ function verdictCopy(change: AgentChange): { label: string; detail: string; tone
     return change.review.auditTier === 1
       ? {
           label: 'TIER 1 · AUTO-MERGED + CANARY ARMED',
-          detail: `Canary rollout (${change.canaryStatus}) with auto-revert enabled.`,
+          detail: `Canary watch (${change.canaryStatus}; simulated signal) with auto-revert enabled.`,
           tone: 'low',
         }
       : {
@@ -47,8 +72,62 @@ function verdictCopy(change: AgentChange): { label: string; detail: string; tone
 
 export function AuditDetailPanel({ change, onResolveChange }: AuditDetailPanelProps) {
   const [copied, setCopied] = useState(false)
+  const [actionError, setActionError] = useState<string | null>(null)
+  const [actionNote, setActionNote] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [reviewerIdentity, setReviewerIdentity] = useState('Nagaraj Y. (Platform Admin)')
+  const [reviewReason, setReviewReason] = useState(
+    'Reviewed evidence pack, risk factors, and verification proof.',
+  )
   const verdict = verdictCopy(change)
-  const receipt = buildSignedReviewReceipt(change)
+  const receipt = buildReviewReceipt(change)
+  const mergeReceipt = buildMergeReceipt(change)
+  const isLiveGitHubPr = Boolean(change.repo && change.prNumber && !change.isDemo)
+
+  useEffect(() => {
+    setActionError(null)
+    setActionNote(null)
+  }, [change.id])
+
+  async function handleResolve(nextStatus: 'auto-merged' | 'rejected') {
+    if (!onResolveChange) return
+    const actor = reviewerIdentity.trim()
+    const reason = reviewReason.trim()
+    if (change.status === 'awaiting-human' && (!actor || !reason)) {
+      setActionError('Reviewer identity and decision reason are required for audit trail.')
+      return
+    }
+    setBusy(true)
+    setActionError(null)
+    setActionNote(null)
+    try {
+      await onResolveChange(change.id, nextStatus, {
+        actor: actor || 'ReviewAgent Canary Monitor',
+        reason:
+          reason ||
+          (change.status === 'auto-merged'
+            ? 'Canary error spike auto-revert triggered'
+            : 'Human resolution'),
+      })
+      if (nextStatus === 'auto-merged') {
+        setActionNote(
+          isLiveGitHubPr
+            ? `Merged PR #${change.prNumber} on ${change.repo}.`
+            : 'Recorded locally — demo change, no GitHub merge was performed.',
+        )
+      } else {
+        setActionNote(
+          change.status === 'auto-merged'
+            ? 'Recorded as reverted (simulated canary signal).'
+            : `Marked rejected by ${actor || 'reviewer'}.`,
+        )
+      }
+    } catch (error) {
+      setActionError(error instanceof Error ? error.message : 'Action failed.')
+    } finally {
+      setBusy(false)
+    }
+  }
 
   async function handleExportEvidence() {
     const markdown = formatEvidencePackMarkdown(change)
@@ -61,6 +140,12 @@ export function AuditDetailPanel({ change, onResolveChange }: AuditDetailPanelPr
     setTimeout(() => setCopied(false), 2500)
   }
 
+  function handleDownloadEvidencePack() {
+    const markdown = formatEvidencePackMarkdown(change)
+    const slug = change.prDisplayNumber ? `pr-${change.prDisplayNumber}` : change.id
+    downloadReportFile(`evidence-pack-${slug}.md`, markdown, 'text/markdown')
+  }
+
   return (
     <div className="agent-detail">
       <div className={`audit-verdict audit-verdict-${verdict.tone}`}>
@@ -68,13 +153,22 @@ export function AuditDetailPanel({ change, onResolveChange }: AuditDetailPanelPr
           <strong>{verdict.label}</strong>
           <p>{verdict.detail}</p>
         </div>
-        <button
-          type="button"
-          className="button button-secondary"
-          onClick={handleExportEvidence}
-        >
-          {copied ? 'Copied Evidence Pack' : 'Export Evidence Pack'}
-        </button>
+        <div className="audit-verdict-actions">
+          <button
+            type="button"
+            className="button button-secondary"
+            onClick={handleExportEvidence}
+          >
+            {copied ? 'Copied Evidence Pack' : 'Export Evidence Pack'}
+          </button>
+          <button
+            type="button"
+            className="button button-secondary"
+            onClick={handleDownloadEvidencePack}
+          >
+            Download Pack (.md)
+          </button>
+        </div>
       </div>
 
       <div className="agent-detail-head">
@@ -108,6 +202,22 @@ export function AuditDetailPanel({ change, onResolveChange }: AuditDetailPanelPr
         </div>
       )}
 
+      <div className="audit-intent-bar">
+        <span>
+          <strong>Checks:</strong> {(change.checkStatus ?? 'attested').toUpperCase()} ·{' '}
+          <strong>Proof:</strong> {change.proofVerified === false ? 'UNVERIFIED' : 'ATTACHED'}
+        </span>
+        <span>
+          {change.checksVerified === false
+            ? 'Unverified — fail closed'
+            : change.checkStatus === 'pass'
+              ? 'Verified pass'
+              : change.checkStatus
+                ? 'Not a pass'
+                : 'Manual attestation (legacy)'}
+        </span>
+      </div>
+
       <div className="agent-stages" aria-label="3-agent pipeline breakdown">
         {[
           change.review.stages.codeReview,
@@ -128,12 +238,13 @@ export function AuditDetailPanel({ change, onResolveChange }: AuditDetailPanelPr
 
       {onResolveChange && change.status === 'auto-merged' && change.canaryStatus === 'watching' && (
         <div className="agent-human-actions">
-          <span>Canary rollout active (30m watch window):</span>
+          <span>Canary watch (simulated signal):</span>
           <div className="agent-human-buttons">
             <button
               type="button"
               className="button button-secondary"
-              onClick={() => onResolveChange(change.id, 'rejected')}
+              disabled={busy}
+              onClick={() => handleResolve('rejected')}
             >
               Simulate Error Spike → Auto-Revert
             </button>
@@ -144,22 +255,60 @@ export function AuditDetailPanel({ change, onResolveChange }: AuditDetailPanelPr
       {onResolveChange && change.status === 'awaiting-human' && (
         <div className="agent-human-actions">
           <span>Escalated for human sign-off:</span>
+          <span className="agent-resolution-note">
+            {isLiveGitHubPr
+              ? `Approving merges PR #${change.prNumber} on GitHub.`
+              : 'Demo change; approval is recorded locally only.'}
+          </span>
+          <div className="human-audit-fields">
+            <label className="agent-field">
+              <span>Reviewer Identity</span>
+              <input
+                type="text"
+                value={reviewerIdentity}
+                onChange={(e) => setReviewerIdentity(e.target.value)}
+                placeholder="Name / Role"
+              />
+            </label>
+            <label className="agent-field">
+              <span>Decision Reason (Audit Trail)</span>
+              <input
+                type="text"
+                value={reviewReason}
+                onChange={(e) => setReviewReason(e.target.value)}
+                placeholder="Required reason for approve or reject"
+              />
+            </label>
+          </div>
           <div className="agent-human-buttons">
             <button
               type="button"
               className="button button-primary"
-              onClick={() => onResolveChange(change.id, 'auto-merged')}
+              disabled={busy}
+              onClick={() => handleResolve('auto-merged')}
             >
               Approve &amp; Merge
             </button>
             <button
               type="button"
               className="button button-secondary"
-              onClick={() => onResolveChange(change.id, 'rejected')}
+              disabled={busy}
+              onClick={() => handleResolve('rejected')}
             >
               Reject
             </button>
           </div>
+        </div>
+      )}
+
+      {actionError && (
+        <div className="demo-callout" role="alert">
+          <strong>Action failed:</strong> {actionError}
+        </div>
+      )}
+      {actionNote && (
+        <div className="demo-callout" role="status">
+          {actionNote}
         </div>
       )}
 
@@ -195,13 +344,116 @@ export function AuditDetailPanel({ change, onResolveChange }: AuditDetailPanelPr
         </div>
       )}
 
+      <div className="policy-eval-card" aria-label="Policy Evaluation">
+        <div className="policy-eval-head">
+          <h4>Policy Gate Evaluation ({receipt.policyVersion})</h4>
+          <span className="demo-data-badge">
+            Base {change.review.baseScore}/100 → Final {change.review.score}/100
+          </span>
+        </div>
+        <div className="policy-eval-grid">
+          <div className="policy-check-row">
+            <span>Sensitive Path / Floor Rules</span>
+            <strong className={change.review.floorsTriggered.length > 0 ? 'text-danger' : 'text-ok'}>
+              {change.review.floorsTriggered.length > 0
+                ? `${change.review.floorsTriggered.length} Triggered`
+                : 'Not Triggered'}
+            </strong>
+          </div>
+          <div className="policy-check-row">
+            <span>Security &amp; Injection Rules</span>
+            <strong className={change.review.stages.codeReview.status === 'block' ? 'text-danger' : 'text-ok'}>
+              {change.review.stages.codeReview.status === 'block' ? 'Blocked' : 'Passed'}
+            </strong>
+          </div>
+          <div className="policy-check-row">
+            <span>Test &amp; Check Integrity</span>
+            <strong
+              className={
+                change.testsPassed && change.buildPassed && change.checkStatus !== 'fail'
+                  ? 'text-ok'
+                  : 'text-danger'
+              }
+            >
+              {change.checkStatus === 'pending'
+                ? 'Pending'
+                : change.checksVerified === false
+                  ? 'Unverified (Re-verify)'
+                  : change.testsPassed && change.buildPassed
+                    ? 'Passed'
+                    : 'Failed'}
+            </strong>
+          </div>
+          <div className="policy-check-row">
+            <span>Exact-SHA Proof Binding</span>
+            <strong className={change.proofVerified === false ? 'text-danger' : 'text-ok'}>
+              {change.proofVerified === false ? 'Missing / Stale' : `Bound (${receipt.commitSha})`}
+            </strong>
+          </div>
+        </div>
+      </div>
+
+      <div className="agent-factors">
+        <h4>10-Stage Lifecycle Trace ({change.currentStage})</h4>
+        <div className="mini-trace-strip" aria-label="Lifecycle trace summary">
+          {change.workflowTrace.map((stage) => (
+            <span
+              key={stage.id}
+              className={`mini-trace-pill workflow-badge-${stage.status}`}
+              title={`${stage.id}. ${stage.name}: ${stage.output}`}
+            >
+              {stage.id}. {stage.name}
+            </span>
+          ))}
+        </div>
+      </div>
+
       <VideoProofPlayer change={change} />
+
+      <div className="merge-receipt-card" aria-label="Autonomous Merge Receipt">
+        <div className="policy-eval-head">
+          <h4>Merge / Decision Receipt</h4>
+          <code>{mergeReceipt.decisionId}</code>
+        </div>
+        <dl className="merge-receipt-grid">
+          <div>
+            <dt>PR / Repo</dt>
+            <dd>{mergeReceipt.prRef}</dd>
+          </div>
+          <div>
+            <dt>Approved Commit</dt>
+            <dd>
+              <code>{mergeReceipt.approvedCommit}</code>
+            </dd>
+          </div>
+          <div>
+            <dt>Final Verdict</dt>
+            <dd>{mergeReceipt.finalVerdict}</dd>
+          </div>
+          <div>
+            <dt>Merge Actor</dt>
+            <dd>{mergeReceipt.mergeActor}</dd>
+          </div>
+          <div>
+            <dt>Idempotency Key</dt>
+            <dd>
+              <code>{mergeReceipt.idempotencyKey}</code>
+            </dd>
+          </div>
+          <div>
+            <dt>Outcome</dt>
+            <dd>{mergeReceipt.outcome}</dd>
+          </div>
+        </dl>
+      </div>
 
       <div className="signed-receipt">
         <span>
-          <strong>Signed Receipt ({receipt.receiptVersion}):</strong>{' '}
-          <code>{receipt.commitSha}</code> · {receipt.policyVersion} · evidence{' '}
-          <code>{receipt.evidenceSha256.slice(0, 12)}…</code>
+          <strong>
+            Decision Receipt ({receipt.receiptVersion}, {receipt.signatureStatus}):
+          </strong>{' '}
+          <code>{receipt.commitSha}</code> · {receipt.policyVersion} · fingerprint{' '}
+          <code>{receipt.evidenceFingerprint.slice(0, 12)}…</code>
         </span>
         <span>{receipt.action}</span>
       </div>

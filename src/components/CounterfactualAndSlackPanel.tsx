@@ -49,6 +49,7 @@ export function CounterfactualAndSlackPanel() {
       <section className="demo-sandbox" aria-labelledby="counterfactual-title">
         <div className="demo-section-head">
           <h3 id="counterfactual-title">Counterfactual Panel</h3>
+          <span className="demo-data-badge">Synthetic scenario</span>
           <p>PR #482: add CSV export endpoint and button. Toggle fixes to see what lowers the tier.</p>
         </div>
 
@@ -130,13 +131,14 @@ export function CounterfactualAndSlackPanel() {
       <section className="demo-sandbox" aria-labelledby="slack-card-title">
         <div className="demo-section-head">
           <h3 id="slack-card-title">Slack Evidence Card Preview</h3>
+          <span className="demo-data-badge">Preview only — not connected</span>
           <p>Compact Tier 2/3 review card with captioned proof clip and one-click approval.</p>
         </div>
 
         <div className="slack-card">
           <div className="slack-card-head">
             <strong>audit-bot</strong>
-            <span>just now</span>
+            <span>preview · just now</span>
           </div>
           <div className="slack-card-title">
             <span>PR #482 Add CSV export.</span>
@@ -160,7 +162,7 @@ export function CounterfactualAndSlackPanel() {
               className="button button-primary"
               onClick={() => setSlackApproved(true)}
             >
-              {slackApproved ? 'Approved via Slack' : 'Approve & Merge'}
+              {slackApproved ? 'Approved in preview' : 'Approve & Merge'}
             </button>
             <button type="button" className="button button-secondary">
               Open full review

@@ -95,6 +95,9 @@ export function VideoProofPlayer({ change }: VideoProofPlayerProps) {
     <div className="agent-video-box">
       <div className="agent-video-head">
         <h4>Verification Video Proof ({change.videoProofDuration})</h4>
+        <span className="demo-data-badge">
+          {change.videoUrl ? 'CI video' : 'Simulated proof'}
+        </span>
         {!change.videoUrl && (
           <div className="agent-video-controls">
             <button

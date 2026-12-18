@@ -111,6 +111,7 @@ export function BacktestAndRoiPanel() {
       <section className="demo-sandbox" aria-labelledby="backtest-title">
         <div className="demo-section-head">
           <h3 id="backtest-title">Backtest Simulator</h3>
+          <span className="demo-data-badge">Synthetic 300-PR dataset</span>
           <p>300 synthetic PRs over 90 days. Toggle floors to see how incidents escape or get caught.</p>
         </div>
 
@@ -222,6 +223,7 @@ export function BacktestAndRoiPanel() {
       <section className="demo-sandbox" aria-labelledby="roi-title">
         <div className="demo-section-head">
           <h3 id="roi-title">ROI Calculator</h3>
+          <span className="demo-data-badge">Illustrative model</span>
           <p>Estimate reviewer hours saved, audit cost, and net monthly savings.</p>
         </div>
 

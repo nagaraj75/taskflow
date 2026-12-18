@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react'
 import {
+  AGENT_STATUS_LABELS,
   applyModuleRiskBudget,
   evaluateAgentChange,
   seedAgentChanges,
@@ -133,7 +134,7 @@ const STRATEGY_STEPS = [
   {
     step: '03',
     title: 'Fail-Closed Auto-Merge',
-    description: 'Auto-merge only when risk <= 25, checks pass, and zero blockers exist; escalate everything else.',
+    description: 'Auto-merge only when checks are verified and pass, risk is within the Tier 0/1 policy, and zero blockers exist; escalate everything else.',
   },
 ]
 
@@ -254,6 +255,7 @@ export function DemoPage({ onOpenBoard, onLaunchShowcase }: DemoPageProps) {
       <section id="agent-simulator" className="demo-section" aria-labelledby="demo-sim-title">
         <div className="demo-section-head">
           <h2 id="demo-sim-title">Live Agent Review &amp; Video Proof</h2>
+          <span className="demo-data-badge">Simulated PRs</span>
           <p>Simulate an incoming agent PR to inspect its risk score, merge decision, and proof clip.</p>
         </div>
 
@@ -323,11 +325,7 @@ export function DemoPage({ onOpenBoard, onLaunchShowcase }: DemoPageProps) {
                   <div className="agent-queue-top">
                     <span className="agent-queue-title">{change.title}</span>
                     <span className={`agent-status agent-status-${change.status}`}>
-                      {change.status === 'auto-merged'
-                        ? 'Auto-merged'
-                        : change.status === 'awaiting-human'
-                          ? 'Needs human'
-                          : 'Blocked'}
+                      {AGENT_STATUS_LABELS[change.status]}
                     </span>
                   </div>
                   <div className="agent-queue-meta">
@@ -346,6 +344,7 @@ export function DemoPage({ onOpenBoard, onLaunchShowcase }: DemoPageProps) {
       <section id="demo-stakeholder" className="demo-section" aria-labelledby="demo-stakeholder-title">
         <div className="demo-section-head">
           <h2 id="demo-stakeholder-title">Stakeholder Pitch &amp; Interactive Simulators</h2>
+          <span className="demo-data-badge">All figures simulated</span>
           <p>
             Backtest 90 days of PRs, model monthly ROI, test counterfactual fixes, and audit the
             auditor with the nightly honeypot suite.

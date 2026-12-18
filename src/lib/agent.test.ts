@@ -1,7 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import {
   LOW_RISK_THRESHOLD,
+  POLICY_VERSION,
   applyModuleRiskBudget,
+  buildMergeReceipt,
+  buildReviewReceipt,
+  createAuditEvent,
   evaluateAgentChange,
   formatEvidencePackMarkdown,
   runArchitectAgent,
@@ -201,9 +205,132 @@ describe('evaluateAgentChange', () => {
 
   it('builds the ShopFlow Checkout stakeholder showcase covering all outcomes', () => {
     const showcase = seedStakeholderProject()
-    expect(showcase).toHaveLength(4)
+    expect(showcase).toHaveLength(5)
     expect(showcase.filter((c) => c.status === 'auto-merged')).toHaveLength(2)
     expect(showcase.some((c) => c.status === 'awaiting-human')).toBe(true)
     expect(showcase.some((c) => c.status === 'rejected')).toBe(true)
+  })
+
+  it('blocks high-severity hard floors but escalates lower floors to human review', () => {
+    const payment = evaluateAgentChange({
+      ...baseChange,
+      files: ['api/stripe-webhook.ts'],
+    })
+    expect(payment.status).toBe('rejected')
+    expect(payment.mergedAt).toBeNull()
+
+    const apiBoundary = evaluateAgentChange({
+      ...baseChange,
+      files: ['api/tax.ts'],
+    })
+    expect(apiBoundary.status).toBe('awaiting-human')
+    expect(apiBoundary.mergedAt).toBeNull()
+  })
+
+  it('blocks when verification proof is missing or unverified', () => {
+    const missingProof = evaluateAgentChange({ ...baseChange, proofVerified: false })
+    expect(missingProof.status).toBe('rejected')
+    expect(missingProof.review.stages.validation.status).toBe('block')
+    expect(missingProof.criteriaProven).toBe(0)
+    expect(missingProof.mergedAt).toBeNull()
+  })
+
+  it('fails closed when check status is unknown, unverified, pending, or failed', () => {
+    const unknown = scoreChangeRisk({
+      ...baseChange,
+      checkStatus: 'unknown',
+      checksVerified: false,
+    })
+    expect(unknown.stages.validation.status).toBe('block')
+    expect(unknown.decision).toBe('require-human')
+
+    const unknownChange = evaluateAgentChange({
+      ...baseChange,
+      checkStatus: 'unknown',
+      checksVerified: false,
+    })
+    expect(unknownChange.status).toBe('reverify')
+    expect(unknownChange.mergedAt).toBeNull()
+
+    const unverified = evaluateAgentChange({
+      ...baseChange,
+      checkStatus: 'pass',
+      checksVerified: false,
+    })
+    expect(unverified.status).toBe('reverify')
+
+    const pending = evaluateAgentChange({
+      ...baseChange,
+      checkStatus: 'pending',
+    })
+    expect(pending.status).toBe('checks-pending')
+    expect(pending.mergedAt).toBeNull()
+
+    const failed = evaluateAgentChange({ ...baseChange, checkStatus: 'fail' })
+    expect(failed.status).toBe('rejected')
+  })
+
+  it('names the decision receipt as an unsigned policy-versioned fingerprint', () => {
+    const receipt = buildReviewReceipt(evaluateAgentChange(baseChange))
+    expect(receipt.receiptVersion).toBe('reviewagent-receipt-v1')
+    expect(receipt.signatureStatus).toBe('unsigned-fingerprint')
+    expect(receipt.policyVersion).toBe(POLICY_VERSION)
+  })
+
+  it('generates a 10-stage workflow trace and structured merge receipt', () => {
+    const evaluated = evaluateAgentChange({
+      ...baseChange,
+      prDisplayNumber: 482,
+      repoLabel: 'taskflow',
+      commitSha: '7f3c9e2a',
+    })
+    expect(evaluated.workflowTrace).toHaveLength(10)
+    expect(evaluated.workflowTrace[0].name).toBe('PR intake')
+    expect(evaluated.workflowTrace[9].name).toBe('Audit & reporting')
+    expect(evaluated.workflowTrace.every((s) => s.sha === '7f3c9e2a')).toBe(true)
+
+    const mergeReceipt = buildMergeReceipt(evaluated)
+    expect(mergeReceipt.decisionId).toBe('RA-2026-PR482-7F3C')
+    expect(mergeReceipt.approvedCommit).toBe('7f3c9e2a')
+  })
+
+  it('invalidates verification and fails closed to reverify on commit SHA mismatch', () => {
+    const stale = evaluateAgentChange({
+      ...baseChange,
+      commitSha: 'd9e8f7a6',
+      reviewedSha: '11223344',
+    })
+    expect(stale.status).toBe('reverify')
+    expect(stale.checksVerified).toBe(false)
+    expect(stale.mergedAt).toBeNull()
+    expect(stale.workflowTrace[4].status).toBe('reverify')
+  })
+
+  it('seeds balanced multi-repo demo PRs covering all verdicts and creates audit events', () => {
+    const seeded = seedAgentChanges()
+    const statuses = new Set(seeded.map((c) => c.status))
+    const repos = new Set(seeded.map((c) => c.repoLabel))
+
+    expect(seeded.length).toBeGreaterThanOrEqual(12)
+    expect(statuses.has('auto-merged')).toBe(true)
+    expect(statuses.has('awaiting-human')).toBe(true)
+    expect(statuses.has('rejected')).toBe(true)
+    expect(statuses.has('checks-pending')).toBe(true)
+    expect(statuses.has('reverify')).toBe(true)
+    expect(repos.has('taskflow')).toBe(true)
+    expect(repos.has('ui-portal')).toBe(true)
+    expect(repos.has('api-platform')).toBe(true)
+
+    const evt = createAuditEvent({
+      actor: 'Reviewer',
+      action: 'human_reject',
+      objectRef: 'taskflow#477',
+      before: 'awaiting-human',
+      after: 'rejected',
+      reason: 'Missing coverage',
+    })
+    expect(evt.eventId).toMatch(/^EVT-/)
+    expect(evt.actor).toBe('Reviewer')
+    expect(evt.reason).toBe('Missing coverage')
   })
 })

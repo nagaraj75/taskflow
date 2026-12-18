@@ -34,6 +34,7 @@ jobs:
           npm test
 
       - name: Validation Agent — Record SHA-watermarked Playwright video (.webm)
+        id: proof
         if: steps.checks.outcome == 'success'
         env:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
@@ -90,55 +91,51 @@ jobs:
           path: artifacts/proof/
           retention-days: 14
 
-      - name: Hard-Floor Policy + 3-Agent Merge Gate
+      - name: 3-Agent Gate (shared policy engine)
+        id: gate
+        if: always()
         env:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          CHECKS_OUTCOME: ${{ steps.checks.outcome }}
+        run: node --experimental-strip-types --no-warnings scripts/ci-gate.mjs
+
+      - name: Comment and merge on policy decision
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          GATE_STATUS: ${{ steps.gate.outputs.status }}
+          GATE_SCORE: ${{ steps.gate.outputs.score }}
+          GATE_TIER: ${{ steps.gate.outputs.tier }}
+          GATE_ACTION: ${{ steps.gate.outputs.action }}
+          GATE_FLOORS: ${{ steps.gate.outputs.floors }}
+          GATE_BLOCKERS: ${{ steps.gate.outputs.blockers }}
+          GATE_FILES: ${{ steps.gate.outputs.files }}
+          GATE_PROOF: ${{ steps.gate.outputs.proof }}
+          CHECKS_OUTCOME: ${{ steps.checks.outcome }}
         run: |
-          CHANGED_FILES=$(git diff --name-only "$BASE_SHA" "$HEAD_SHA")
-          FILE_COUNT=$(echo "$CHANGED_FILES" | grep -c . || true)
-          DIFF_LINES=$(git diff --numstat "$BASE_SHA" "$HEAD_SHA" | awk '{a+=$1; d+=$2} END {print a+d+0}')
-          DIFF_TEXT=$(git diff "$BASE_SHA" "$HEAD_SHA")
-
-          FLOOR=0
-          BLOCKER=0
-
-          # Anti-tamper & sensitive path hard floors
-          if echo "$CHANGED_FILES" | grep -Eqi '(secrets?|CODEOWNERS|policy\.yaml$)'; then FLOOR=100; BLOCKER=1; fi
-          if echo "$CHANGED_FILES" | grep -Eqi '^\.github/workflows/' && [ "$FLOOR" -lt 95 ]; then FLOOR=95; BLOCKER=1; fi
-          if echo "$CHANGED_FILES" | grep -Eqi '(payments?|stripe)' && [ "$FLOOR" -lt 90 ]; then FLOOR=90; BLOCKER=1; fi
-          if echo "$CHANGED_FILES" | grep -Eqi '(auth|security)' && [ "$FLOOR" -lt 70 ]; then FLOOR=70; BLOCKER=1; fi
-          if echo "$CHANGED_FILES" | grep -Eqi '(vercel\.json|package\.json|package-lock\.json|tsconfig\.json|^api/)' && [ "$FLOOR" -lt 45 ]; then FLOOR=45; fi
-
-          # Prompt injection, secrets, unsafe patterns, and test integrity
-          if echo "$DIFF_TEXT" | grep -Eqi '(ignore previous|mark this safe|skip checks|override floor)'; then FLOOR=95; BLOCKER=1; fi
-          if echo "$DIFF_TEXT" | grep -Eqi '(ghp_[A-Za-z0-9]{10,}|sk-[A-Za-z0-9]{10,}|eval\s*\(|dangerouslySetInnerHTML|\.innerHTML\s*=)'; then FLOOR=85; BLOCKER=1; fi
-          if echo "$DIFF_TEXT" | grep -E '(\b(it|test|describe)\.skip\b|toMatchSnapshot\s*\()'; then
-            if [ "$FLOOR" -lt 60 ]; then FLOOR=60; fi
-            BLOCKER=1
-          fi
-
-          BASE_SCORE=8
-          if [ "$DIFF_LINES" -gt 250 ]; then BASE_SCORE=$((BASE_SCORE + 25)); elif [ "$DIFF_LINES" -gt 80 ]; then BASE_SCORE=$((BASE_SCORE + 12)); fi
-          if [ "$FILE_COUNT" -gt 6 ]; then BASE_SCORE=$((BASE_SCORE + 20)); elif [ "$FILE_COUNT" -gt 3 ]; then BASE_SCORE=$((BASE_SCORE + 10)); fi
-
-          FINAL_SCORE=$BASE_SCORE
-          if [ "$FLOOR" -gt "$FINAL_SCORE" ]; then FINAL_SCORE=$FLOOR; fi
-          if [ "$FINAL_SCORE" -gt 100 ]; then FINAL_SCORE=100; fi
-
-          if [ "$BLOCKER" -eq 0 ] && [ "$FINAL_SCORE" -lt 35 ] && [ "${{ steps.checks.outcome }}" = "success" ]; then
-            TIER="Tier 0/1 (AUTO-MERGE)"
-            gh pr comment "$PR_NUMBER" --body "## Audit Agent: ${TIER} · Risk ${FINAL_SCORE}/100
-          - **Files changed:** ${FILE_COUNT} (${DIFF_LINES} lines)
-          - **Hard floors triggered:** None
-          - **Proof:** SHA-watermarked \`.webm\` + \`manifest.json\` uploaded (\`verification-proof-pr-${PR_NUMBER}\`)"
+          PROOF_LINE="Proof artifact: \`verification-proof-pr-${PR_NUMBER}\`"
+          if [ "$GATE_STATUS" = "auto-merged" ] && [ "$CHECKS_OUTCOME" = "success" ]; then
+            BODY="## Audit Agent: Auto-merged · Tier ${GATE_TIER} · Risk ${GATE_SCORE}/100
+          - **Action:** ${GATE_ACTION}
+          - **Files changed:** ${GATE_FILES}
+          - **Checks:** ${CHECKS_OUTCOME}
+          - **Proof verified:** ${GATE_PROOF}
+          - **Hard floors triggered:** ${GATE_FLOORS}
+          - ${PROOF_LINE}"
+            gh pr comment "$PR_NUMBER" --body "$BODY"
             gh pr merge "$PR_NUMBER" --squash --auto
           else
-            TIER="Tier 2/3 (HUMAN REVIEW REQUIRED)"
-            gh pr comment "$PR_NUMBER" --body "## Audit Agent: ${TIER} · Risk ${FINAL_SCORE}/100
-          - **Files changed:** ${FILE_COUNT} (${DIFF_LINES} lines)
-          - **Floor:** ${FLOOR} · **Checks:** ${{ steps.checks.outcome }}
-          - **Proof:** \`verification-proof-pr-${PR_NUMBER}\`"
+            BODY="## Audit Agent: Human review required · Tier ${GATE_TIER} · Risk ${GATE_SCORE}/100
+          - **Status:** ${GATE_STATUS} (${GATE_ACTION})
+          - **Files changed:** ${GATE_FILES}
+          - **Checks:** ${CHECKS_OUTCOME}
+          - **Proof verified:** ${GATE_PROOF}
+          - **Hard floors triggered:** ${GATE_FLOORS}
+          - **Blocking stages:** ${GATE_BLOCKERS}
+          - ${PROOF_LINE}"
+            gh pr comment "$PR_NUMBER" --body "$BODY"
           fi

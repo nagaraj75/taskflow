@@ -154,4 +154,56 @@ describe('ReviewAgent', () => {
     expect(document.documentElement.dataset.theme).toBe('dark')
     expect(localStorage.getItem(THEME_KEY)).toBe('dark')
   })
+
+  it('switches across Executive Dashboard, Workflow Monitor, Reports & Audit, and Governance tabs', async () => {
+    const user = userEvent.setup()
+    render(<App />)
+
+    await user.click(screen.getByRole('tab', { name: 'Executive Dashboard' }))
+    expect(
+      screen.getByRole('heading', { name: /Executive Dashboard — Value, Autonomy & Safety/i }),
+    ).toBeInTheDocument()
+    expect(screen.getByText(/Rollout Targets vs\. Observed Dataset/i)).toBeInTheDocument()
+
+    await user.click(screen.getByRole('tab', { name: 'Workflow Monitor' }))
+    expect(
+      screen.getByRole('heading', { name: /Agent Workflow Monitor — 10-Stage Decision Lifecycle/i }),
+    ).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'PR intake' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Audit & reporting' })).toBeInTheDocument()
+
+    await user.click(screen.getByRole('tab', { name: 'Reports & Audit' }))
+    expect(screen.getByRole('heading', { name: 'Reports & Audit Center' })).toBeInTheDocument()
+    await user.click(screen.getAllByRole('button', { name: 'Preview' })[0])
+    expect(screen.getByRole('heading', { name: /Preview: Agent Code Review Report/i })).toBeInTheDocument()
+
+    await user.click(screen.getByRole('tab', { name: 'Governance & Policy' }))
+    expect(
+      screen.getByRole('heading', { name: /Repository & Policy Governance/i }),
+    ).toBeInTheDocument()
+    expect(screen.getByText('24h Module Risk Budget (Salami-Slicing Defense)')).toBeInTheDocument()
+  })
+
+  it('requires reviewer identity and reason for human sign-off and records it in the audit trail', async () => {
+    const user = userEvent.setup()
+    render(<App />)
+
+    await user.click(screen.getByRole('button', { name: 'Needs human' }))
+    expect(
+      screen.getByRole('heading', { name: 'Refactor session middleware boundary' }),
+    ).toBeInTheDocument()
+
+    const reasonInput = screen.getByLabelText('Decision Reason (Audit Trail)')
+    await user.clear(reasonInput)
+    await user.click(screen.getByRole('button', { name: 'Approve & Merge' }))
+    expect(
+      screen.getByText(/Reviewer identity and decision reason are required for audit trail\./i),
+    ).toBeInTheDocument()
+
+    await user.type(reasonInput, 'Verified API boundary tests and evidence pack.')
+    await user.click(screen.getByRole('button', { name: 'Approve & Merge' }))
+
+    await user.click(screen.getByRole('tab', { name: 'Reports & Audit' }))
+    expect(screen.getByText('Verified API boundary tests and evidence pack.')).toBeInTheDocument()
+  })
 })

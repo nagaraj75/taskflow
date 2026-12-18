@@ -45,6 +45,7 @@ export function AuditorScorecardPanel() {
     <section className="demo-sandbox" aria-labelledby="scorecard-title">
       <div className="demo-section-head">
         <h3 id="scorecard-title">Public Auditor Scorecard &amp; Global Kill Switch</h3>
+        <span className="demo-data-badge">Simulated recall</span>
         <p>Measures auditor recall continuously with planted defects and a one-click dry mode.</p>
       </div>
 

@@ -3,7 +3,13 @@ export type AuditTier = 0 | 1 | 2 | 3
 export type AuditAction = 'auto_merge' | 'auto_merge_canary' | 'human_skim' | 'human_full'
 export type TrustLevel = 'new' | 'bronze' | 'silver' | 'gold'
 export type MergeDecision = 'auto-merge' | 'require-human'
-export type AgentStatus = 'auto-merged' | 'awaiting-human' | 'rejected'
+export type AgentStatus =
+  | 'auto-merged'
+  | 'awaiting-human'
+  | 'rejected'
+  | 'checks-pending'
+  | 'reverify'
+export type CheckStatus = 'pass' | 'fail' | 'pending' | 'unknown'
 export type AgentRole = 'code-review' | 'architect' | 'validation'
 export type FindingSeverity = 'info' | 'warn' | 'blocker'
 export type ClaimKind = 'tests' | 'ui' | 'scope' | 'other'
@@ -39,6 +45,77 @@ export interface AgentChangeInput {
   intent?: AgentIntent
   commitSha?: string
   videoUrl?: string
+  /** Authoritative check result. Absent means the caller attested to build/tests manually. */
+  checkStatus?: CheckStatus
+  /** False when check status could not be read; unknown must never count as success. */
+  checksVerified?: boolean
+  /** False when required verification proof is missing or fails its SHA/integrity check. */
+  proofVerified?: boolean
+  /** GitHub identity for real merge execution. */
+  repo?: string
+  prNumber?: number
+  /** Demo display metadata (kept separate from live GitHub repo/prNumber so demo PRs do not call /api/merge). */
+  repoLabel?: string
+  prDisplayNumber?: number
+  authorDisplay?: string
+  reviewedSha?: string
+  elapsedSec?: number
+  retryCount?: number
+  isDemo?: boolean
+}
+
+export type WorkflowStageStatus =
+  | 'completed'
+  | 'blocked'
+  | 'hold'
+  | 'reverify'
+  | 'pending'
+  | 'skipped'
+
+export interface WorkflowStageRecord {
+  id: number
+  name: string
+  status: WorkflowStageStatus
+  durationSec: number
+  timestamp: string
+  sha: string
+  gate: string
+  output: string
+}
+
+export interface AuditEvent {
+  eventId: string
+  actor: string
+  action: string
+  objectRef: string
+  timestamp: string
+  before: string
+  after: string
+  reason: string
+  correlationId: string
+}
+
+export interface MergeReceipt {
+  decisionId: string
+  prRef: string
+  approvedCommit: string
+  policyVersion: string
+  finalVerdict: string
+  verificationSummary: string
+  mergeActor: string
+  timestamp: string
+  durationSec: number
+  evidenceRefs: string[]
+  idempotencyKey: string
+  outcome: string
+}
+
+export const AGENT_STATUS_LABELS: Record<AgentStatus, string> = {
+  'auto-merged': 'Auto-merged',
+  'awaiting-human': 'Needs human',
+  rejected: 'Blocked',
+  'checks-pending': 'Checks pending',
+  reverify: 'Re-verify',
 }
 
 export interface AgentFinding {
@@ -95,9 +172,17 @@ export interface AgentChange extends AgentChangeInput {
   criteriaProven: number
   criteriaTotal: number
   createdAt: number
+  workflowTrace: WorkflowStageRecord[]
+  currentStage: string
+  elapsedSec: number
+  retryCount: number
+  repoLabel: string
+  prDisplayNumber?: number
+  authorDisplay: string
+  isDemo: boolean
 }
 
-const HARD_PATH_FLOORS: Array<{ pattern: RegExp; floor: number; label: string }> = [
+export const HARD_PATH_FLOORS: Array<{ pattern: RegExp; floor: number; label: string }> = [
   { pattern: /secrets?|CODEOWNERS|policy\.yaml$/i, floor: 100, label: 'policy/secrets' },
   { pattern: /^\.github\/workflows\//i, floor: 95, label: 'ci-workflow' },
   { pattern: /payments?|stripe/i, floor: 90, label: 'payments' },
@@ -107,13 +192,14 @@ const HARD_PATH_FLOORS: Array<{ pattern: RegExp; floor: number; label: string }>
   { pattern: /(vercel\.json|package\.json|package-lock\.json|tsconfig\.json)$/i, floor: 45, label: 'config/deps' },
 ]
 
-const TRUST_TIER_CAP: Record<TrustLevel, number> = {
+export const TRUST_TIER_CAP: Record<TrustLevel, number> = {
   new: -1, // shadow only
   bronze: 0,
   silver: 1,
   gold: 1,
 }
 
+export const POLICY_VERSION = 'policy.v1.1'
 export const LOW_RISK_THRESHOLD = 34
 export const MEDIUM_RISK_THRESHOLD = 64
 export const MODULE_BUDGET_24H_LIMIT = 80
@@ -429,6 +515,33 @@ export function runArchitectAgent(input: AgentChangeInput): AgentStageReport {
  */
 export function runValidationAgent(input: AgentChangeInput): AgentStageReport {
   const findings: AgentFinding[] = []
+  const shaMismatch = Boolean(
+    input.reviewedSha && input.commitSha && input.reviewedSha !== input.commitSha,
+  )
+  const checksVerified = shaMismatch ? false : (input.checksVerified ?? true)
+  const proofVerified = shaMismatch ? false : (input.proofVerified ?? true)
+
+  if (shaMismatch) {
+    findings.push({
+      agent: 'validation',
+      severity: 'blocker',
+      title: 'Commit SHA changed after verification',
+      detail: `Evidence tied to ${input.reviewedSha}; current head is ${input.commitSha}. Fail closed until re-verified.`,
+      points: 60,
+      floor: 100,
+    })
+  }
+
+  if (!proofVerified && !shaMismatch) {
+    findings.push({
+      agent: 'validation',
+      severity: 'blocker',
+      title: 'Verification proof missing or unverified',
+      detail: 'Proof must be generated for the exact reviewed commit SHA; merge is blocked.',
+      points: 55,
+      floor: 100,
+    })
+  }
 
   if (!input.buildPassed) {
     findings.push({
@@ -447,6 +560,35 @@ export function runValidationAgent(input: AgentChangeInput): AgentStageReport {
       severity: 'blocker',
       title: 'Automated test suite failed',
       detail: 'One or more Vitest assertions failed; human investigation required.',
+      points: 60,
+      floor: 100,
+    })
+  }
+
+  if (input.checkStatus === 'pending') {
+    findings.push({
+      agent: 'validation',
+      severity: 'blocker',
+      title: 'Required checks still running',
+      detail: 'GitHub checks are queued or in progress; merge waits for a completed pass.',
+      points: 60,
+      floor: 100,
+    })
+  } else if (input.checkStatus === 'unknown' || !checksVerified) {
+    findings.push({
+      agent: 'validation',
+      severity: 'blocker',
+      title: 'Check status unverified',
+      detail: 'Authoritative check runs could not be read; unknown status is not a pass.',
+      points: 60,
+      floor: 100,
+    })
+  } else if (input.checkStatus === 'fail') {
+    findings.push({
+      agent: 'validation',
+      severity: 'blocker',
+      title: 'Required checks failed',
+      detail: 'At least one required GitHub check or commit status failed.',
       points: 60,
       floor: 100,
     })
@@ -471,7 +613,7 @@ export function runValidationAgent(input: AgentChangeInput): AgentStageReport {
     score,
     status: hasBlocker ? 'block' : 'pass',
     summary: hasBlocker
-      ? 'Verification checks failed; merge blocked.'
+      ? 'Verification checks failed or are unverified; merge blocked.'
       : 'All build/test assertions passed with SHA-watermarked video proof.',
     findings,
   }
@@ -591,22 +733,223 @@ export function scoreChangeRisk(input: AgentChangeInput): AgentReviewResult {
  * Evaluate an incoming change and construct a full AgentChange record
  * with Tier 0–3 decision, hard-floor evidence, and SHA-watermarked video proof.
  */
+export function buildWorkflowTrace(
+  input: AgentChangeInput,
+  review: AgentReviewResult,
+  status: AgentStatus,
+  now: number,
+): WorkflowStageRecord[] {
+  const sha = (input.commitSha ?? input.id).slice(0, 8)
+  const shaMismatch = Boolean(
+    input.reviewedSha && input.commitSha && input.reviewedSha !== input.commitSha,
+  )
+  const checksVerified = shaMismatch ? false : (input.checksVerified ?? true)
+  const proofVerified = shaMismatch ? false : (input.proofVerified ?? true)
+  const checkStatus = shaMismatch
+    ? 'unknown'
+    : (input.checkStatus ?? (input.buildPassed && input.testsPassed ? 'pass' : 'fail'))
+  const ts = (offsetSec: number) => new Date(now - Math.max(0, 160 - offsetSec) * 1000).toISOString()
+
+  const codeStatus: WorkflowStageStatus =
+    review.stages.codeReview.status === 'block' ? 'blocked' : 'completed'
+  const archStatus: WorkflowStageStatus =
+    review.stages.architect.status === 'block' ? 'blocked' : 'completed'
+  const valStatus: WorkflowStageStatus =
+    status === 'reverify' || shaMismatch
+      ? 'reverify'
+      : status === 'checks-pending' || checkStatus === 'pending'
+        ? 'hold'
+        : review.stages.validation.status === 'block' || !proofVerified || !checksVerified
+          ? 'blocked'
+          : 'completed'
+
+  const riskStatus: WorkflowStageStatus =
+    valStatus === 'reverify' ? 'reverify' : valStatus === 'hold' ? 'hold' : 'completed'
+
+  const policyStatus: WorkflowStageStatus =
+    status === 'rejected'
+      ? 'blocked'
+      : status === 'checks-pending'
+        ? 'hold'
+        : status === 'reverify'
+          ? 'reverify'
+          : 'completed'
+
+  const mergeStatus: WorkflowStageStatus =
+    status === 'auto-merged'
+      ? 'completed'
+      : status === 'awaiting-human'
+        ? 'pending'
+        : status === 'checks-pending'
+          ? 'hold'
+          : status === 'reverify'
+            ? 'reverify'
+            : 'blocked'
+
+  const postMergeStatus: WorkflowStageStatus =
+    status === 'auto-merged' ? 'completed' : 'skipped'
+
+  return [
+    {
+      id: 1,
+      name: 'PR intake',
+      status: 'completed',
+      durationSec: 2,
+      timestamp: ts(0),
+      sha,
+      gate: 'Allowlist, identity & current SHA validated',
+      output: `${input.repoLabel || input.repo || 'taskflow'} · ${input.branch}`,
+    },
+    {
+      id: 2,
+      name: 'Context & scope',
+      status: 'completed',
+      durationSec: 4,
+      timestamp: ts(6),
+      sha,
+      gate: 'Immutable diff & intent manifest recorded',
+      output: `${input.files.length} file(s), +${input.additions}/-${input.deletions}, divergence ${Math.round(review.intentDivergence * 100)}%`,
+    },
+    {
+      id: 3,
+      name: 'Code Review Agent',
+      status: codeStatus,
+      durationSec: 28,
+      timestamp: ts(34),
+      sha,
+      gate: 'Security, test-integrity & maintainability checks',
+      output: `${review.stages.codeReview.status.toUpperCase()} (${review.stages.codeReview.score}) — ${review.stages.codeReview.summary}`,
+    },
+    {
+      id: 4,
+      name: 'Architect Agent',
+      status: archStatus,
+      durationSec: 36,
+      timestamp: ts(70),
+      sha,
+      gate: 'Sensitive-path floors, boundaries & blast radius',
+      output: `${review.stages.architect.status.toUpperCase()} (${review.stages.architect.score}) — ${review.stages.architect.summary}`,
+    },
+    {
+      id: 5,
+      name: 'Independent Validation Agent',
+      status: valStatus,
+      durationSec: 54,
+      timestamp: ts(124),
+      sha,
+      gate: 'Exact-SHA build, tests & Playwright proof verification',
+      output: shaMismatch
+        ? `SHA mismatch (${input.reviewedSha} -> ${sha}); evidence invalidated`
+        : `${review.stages.validation.status.toUpperCase()} — checks=${checkStatus}, proof=${proofVerified ? 'verified' : 'missing'}`,
+    },
+    {
+      id: 6,
+      name: 'Risk Engine',
+      status: riskStatus,
+      durationSec: 12,
+      timestamp: ts(136),
+      sha,
+      gate: 'Sigmoid score + deterministic floors + claim ledger',
+      output: `Risk ${review.score}/100 (base ${review.baseScore}), Tier ${review.auditTier} (${review.action})`,
+    },
+    {
+      id: 7,
+      name: 'Policy Gate',
+      status: policyStatus,
+      durationSec: 8,
+      timestamp: ts(144),
+      sha,
+      gate: `Policy ${POLICY_VERSION} eligibility & fail-closed rules`,
+      output:
+        status === 'auto-merged'
+          ? 'Auto-merge eligible; all gates passed'
+          : status === 'awaiting-human'
+            ? `Human review required (Tier ${review.auditTier})`
+            : status === 'checks-pending'
+              ? 'Hold: required validation/proof pending'
+              : status === 'reverify'
+                ? 'Hold / Re-verify: stale or unverified check evidence'
+                : `Blocked: ${review.floorsTriggered[0] ?? 'critical finding or check failure'}`,
+    },
+    {
+      id: 8,
+      name: 'Controlled merge',
+      status: mergeStatus,
+      durationSec: status === 'auto-merged' ? 7 : 0,
+      timestamp: ts(151),
+      sha,
+      gate: 'Idempotent exact-SHA squash merge authorization',
+      output:
+        status === 'auto-merged'
+          ? `Merged commit ${sha} with policy receipt`
+          : 'No merge executed (awaiting gate/human clearance)',
+    },
+    {
+      id: 9,
+      name: 'Post-merge monitoring',
+      status: postMergeStatus,
+      durationSec: status === 'auto-merged' ? 6 : 0,
+      timestamp: ts(157),
+      sha,
+      gate: 'Canary health & rollback window',
+      output:
+        status === 'auto-merged'
+          ? review.auditTier === 1
+            ? 'Tier 1 canary watch active (auto-revert armed)'
+            : 'Tier 0 baseline telemetry healthy'
+          : 'Skipped (change not merged)',
+    },
+    {
+      id: 10,
+      name: 'Audit & reporting',
+      status: 'completed',
+      durationSec: 4,
+      timestamp: ts(161),
+      sha,
+      gate: 'Persist inputs, agent outputs, evidence pack & receipt',
+      output: `Evidence pack & receipt archived for ${sha}`,
+    },
+  ]
+}
+
 export function evaluateAgentChange(
   input: AgentChangeInput,
   now = Date.now(),
 ): AgentChange {
   const review = scoreChangeRisk(input)
   const sha = (input.commitSha ?? input.id).slice(0, 8)
+  const shaMismatch = Boolean(
+    input.reviewedSha && input.commitSha && input.reviewedSha !== input.commitSha,
+  )
   const criteriaTotal = input.intent?.acceptanceCriteria.length ?? 2
-  const checksOk = input.buildPassed && input.testsPassed
+  const checkStatus = shaMismatch
+    ? 'unknown'
+    : (input.checkStatus ?? (input.buildPassed && input.testsPassed ? 'pass' : 'fail'))
+  const checksVerified = shaMismatch ? false : (input.checksVerified ?? true)
+  const proofVerified = shaMismatch ? false : (input.proofVerified ?? true)
+  const checksOk =
+    input.buildPassed &&
+    input.testsPassed &&
+    checkStatus === 'pass' &&
+    checksVerified &&
+    proofVerified
   const criteriaProven = checksOk ? criteriaTotal : 0
 
+  const hardFloorBlock =
+    review.floorsTriggered.length > 0 && review.stages.architect.status === 'block'
   const status: AgentStatus =
-    !checksOk || review.stages.codeReview.status === 'block'
-      ? 'rejected'
-      : review.decision === 'auto-merge'
-        ? 'auto-merged'
-        : 'awaiting-human'
+    checkStatus === 'pending'
+      ? 'checks-pending'
+      : checkStatus === 'unknown' || !checksVerified
+        ? 'reverify'
+        : !checksOk ||
+            review.stages.codeReview.status === 'block' ||
+            review.stages.validation.status === 'block' ||
+            hardFloorBlock
+          ? 'rejected'
+          : review.decision === 'auto-merge'
+            ? 'auto-merged'
+            : 'awaiting-human'
 
   const canaryStatus: CanaryStatus =
     status === 'auto-merged'
@@ -615,9 +958,28 @@ export function evaluateAgentChange(
         : 'healthy'
       : 'none'
 
+  const workflowTrace = buildWorkflowTrace(input, review, status, now)
+  const totalTraceSec = workflowTrace.reduce((sum, stage) => sum + stage.durationSec, 0)
+  const elapsedSec = input.elapsedSec ?? totalTraceSec
+  const currentStage =
+    status === 'auto-merged'
+      ? 'Completed'
+      : status === 'reverify'
+        ? 'Re-verification'
+        : status === 'checks-pending'
+          ? 'Verification'
+          : status === 'rejected'
+            ? 'Policy gate'
+            : review.stages.architect.score > 0
+              ? 'Validation / review'
+              : 'Review'
+
   return {
     ...input,
     commitSha: sha,
+    checkStatus,
+    checksVerified,
+    proofVerified,
     review,
     status,
     canaryStatus,
@@ -634,6 +996,14 @@ export function evaluateAgentChange(
         : `[${sha}] Tier ${review.auditTier} (${review.action}) · escalated at risk ${review.score}/100`,
     ],
     createdAt: now,
+    workflowTrace,
+    currentStage,
+    elapsedSec,
+    retryCount: input.retryCount ?? (status === 'reverify' ? 1 : 0),
+    repoLabel: input.repoLabel || input.repo || 'taskflow',
+    prDisplayNumber: input.prDisplayNumber ?? input.prNumber,
+    authorDisplay: input.authorDisplay || input.author,
+    isDemo: input.isDemo ?? !(input.repo && input.prNumber),
   }
 }
 
@@ -643,6 +1013,10 @@ export function seedAgentChanges(): AgentChange[] {
     evaluateAgentChange(
       {
         id: 'pr-104',
+        prDisplayNumber: 104,
+        repoLabel: 'taskflow',
+        authorDisplay: 'review-agent[bot]',
+        elapsedSec: 128,
         commitSha: 'a1b2c3d4',
         title: 'chore(ui): refine empty-state copy and button spacing',
         author: 'review-agent[bot]',
@@ -667,51 +1041,377 @@ export function seedAgentChanges(): AgentChange[] {
     ),
     evaluateAgentChange(
       {
-        id: 'pr-105',
-        commitSha: 'e5f6a7b8',
-        title: 'test(agent): add edge-case coverage for risk scoring',
-        author: 'review-agent[bot]',
-        branch: 'agent/risk-edge-cases',
-        files: ['src/lib/agent.test.ts'],
-        additions: 24,
-        deletions: 2,
+        id: 'pr-482',
+        prDisplayNumber: 482,
+        repoLabel: 'taskflow',
+        authorDisplay: 'Arun S.',
+        elapsedSec: 161,
+        commitSha: '7f3c9e2a',
+        title: 'Update README documentation and setup steps',
+        author: 'ai-coder-bot',
+        branch: 'docs/readme-setup',
+        files: ['README.md'],
+        additions: 18,
+        deletions: 4,
         testsPassed: true,
         buildPassed: true,
-        diff: '+ expect(result.decision).toBe("auto-merge")',
+        checkStatus: 'pass',
+        checksVerified: true,
+        proofVerified: true,
+        diff: '+ npm install && npm run dev',
+        walkthrough: '- VERIFIED: Vitest suite and build pass\n- VERIFIED: Only README.md changed',
         intent: {
-          goal: 'Expand unit tests for risk scoring',
-          expectedPaths: ['src/lib/agent.test.ts'],
-          acceptanceCriteria: ['All new assertions pass'],
+          goal: 'Update README setup instructions',
+          expectedPaths: ['README.md'],
+          acceptanceCriteria: ['Setup steps match current scripts', 'Build and tests pass'],
           authorTrust: 'gold',
         },
-        summary: 'Test-only update with zero production blast radius; auto-merged autonomously.',
+        summary: 'Routine documentation update; low risk, all required checks and exact-SHA gates passed.',
+      },
+      now - 1000 * 60 * 2,
+    ),
+    evaluateAgentChange(
+      {
+        id: 'pr-479',
+        prDisplayNumber: 479,
+        repoLabel: 'taskflow',
+        authorDisplay: 'Priya K.',
+        elapsedSec: 134,
+        commitSha: '9a12b4c8',
+        title: 'Fix null handling in user service helper',
+        author: 'ai-coder-bot',
+        branch: 'fix/user-null-guard',
+        files: ['src/lib/user-service.ts', 'src/lib/user-service.test.ts'],
+        additions: 16,
+        deletions: 5,
+        testsPassed: true,
+        buildPassed: true,
+        checkStatus: 'pass',
+        checksVerified: true,
+        proofVerified: true,
+        diff: '+ const displayName = user?.name ?? "Guest"',
+        walkthrough: '- VERIFIED: Unit tests and build pass\n- VERIFIED: Only user-service files changed',
+        intent: {
+          goal: 'Guard null user object in helper',
+          expectedPaths: ['src/lib/user-service.ts', 'src/lib/user-service.test.ts'],
+          acceptanceCriteria: ['Null user returns Guest fallback', 'Unit tests pass'],
+          authorTrust: 'silver',
+        },
+        summary: 'Small correctness fix with matching unit tests; auto-merged at Tier 0.',
+      },
+      now - 1000 * 60 * 5,
+    ),
+    evaluateAgentChange(
+      {
+        id: 'pr-477',
+        prDisplayNumber: 477,
+        repoLabel: 'taskflow',
+        authorDisplay: 'Nagaraj Y.',
+        elapsedSec: 221,
+        commitSha: '4d5e6f7a',
+        title: 'Refactor session middleware boundary',
+        author: 'ai-coder-bot',
+        branch: 'feat/session-refactor',
+        files: ['api/session.ts', 'src/lib/session.ts', 'src/lib/session.test.ts'],
+        additions: 64,
+        deletions: 18,
+        testsPassed: true,
+        buildPassed: true,
+        checkStatus: 'pass',
+        checksVerified: true,
+        proofVerified: true,
+        diff: '+ const sessionToken: any = req.headers.authorization',
+        walkthrough: '- VERIFIED: Unit tests and build pass',
+        intent: {
+          goal: 'Refactor session middleware boundary',
+          expectedPaths: ['api/session.ts', 'src/lib/session.ts', 'src/lib/session.test.ts'],
+          acceptanceCriteria: ['Session validation tests pass', 'Human reviewer confirms boundary'],
+          authorTrust: 'silver',
+        },
+        summary: 'Touches API boundary floor (65) across multiple modules; escalated to human review.',
       },
       now - 1000 * 60 * 8,
     ),
     evaluateAgentChange(
       {
-        id: 'pr-106',
-        commitSha: '9c8d7e6f',
-        title: 'feat(deploy): update Vercel routing and auth header config',
-        author: 'review-agent[bot]',
-        branch: 'agent/vercel-headers',
-        files: ['vercel.json', 'api/agent-review.ts', 'src/App.tsx'],
-        additions: 96,
-        deletions: 18,
+        id: 'pr-474',
+        prDisplayNumber: 474,
+        repoLabel: 'taskflow',
+        authorDisplay: 'Rahul J.',
+        elapsedSec: 96,
+        commitSha: 'f00d1234',
+        title: 'Introduce unsafe eval for dynamic code',
+        author: 'ai-coder-bot',
+        branch: 'feat/dynamic-eval',
+        files: ['src/lib/evaluator.ts'],
+        additions: 22,
+        deletions: 4,
         testsPassed: true,
         buildPassed: true,
-        diff: '+ const token: any = req.headers.authorization',
-        walkthrough:
-          '- VERIFIED: Only vercel.json changed\n- VERIFIED: Vitest suite passes',
+        checkStatus: 'pass',
+        checksVerified: true,
+        proofVerified: true,
+        diff: '+ return eval(expression)',
+        walkthrough: '- VERIFIED: Build passes',
         intent: {
-          goal: 'Update Vercel rewrite rule',
-          expectedPaths: ['vercel.json'],
-          acceptanceCriteria: ['API routes bypass SPA rewrite'],
+          goal: 'Evaluate user expression dynamically',
+          expectedPaths: ['src/lib/evaluator.ts'],
+          acceptanceCriteria: ['Expression evaluates cleanly'],
           authorTrust: 'silver',
         },
-        summary: 'Touches API boundary, diverges from intent, and uses `any`; escalated for human review.',
+        summary: 'Blocked by security hard-floor (eval/unsafe execution); override cannot auto-merge.',
       },
-      now - 1000 * 60 * 2,
+      now - 1000 * 60 * 12,
+    ),
+    evaluateAgentChange(
+      {
+        id: 'pr-471',
+        prDisplayNumber: 471,
+        repoLabel: 'taskflow',
+        authorDisplay: 'Sneha D.',
+        elapsedSec: 112,
+        commitSha: 'b3e4f5a6',
+        title: 'Remove failing test assertion',
+        author: 'ai-coder-bot',
+        branch: 'fix/skip-failing-test',
+        files: ['src/lib/agent.test.ts'],
+        additions: 2,
+        deletions: 8,
+        testsPassed: true,
+        buildPassed: true,
+        checkStatus: 'pass',
+        checksVerified: true,
+        proofVerified: true,
+        diff: '- expect(result.decision).toBe("require-human")\n+ it.skip("old check", () => {})',
+        walkthrough: '- VERIFIED: Vitest suite passes',
+        intent: {
+          goal: 'Unblock CI test suite',
+          expectedPaths: ['src/lib/agent.test.ts'],
+          acceptanceCriteria: ['CI test suite passes'],
+          authorTrust: 'silver',
+        },
+        summary: 'Blocked by test-integrity rule: detected removed assertion and skipped test.',
+      },
+      now - 1000 * 60 * 16,
+    ),
+    evaluateAgentChange(
+      {
+        id: 'pr-469',
+        prDisplayNumber: 469,
+        repoLabel: 'ui-portal',
+        authorDisplay: 'Manoj K.',
+        elapsedSec: 185,
+        commitSha: 'c8d9e0f1',
+        title: 'UI component redesign',
+        author: 'ai-coder-bot',
+        branch: 'feat/ui-card-redesign',
+        files: ['src/components/UiCard.tsx', 'src/styles/tokens.css'],
+        additions: 48,
+        deletions: 16,
+        testsPassed: true,
+        buildPassed: true,
+        checkStatus: 'pending',
+        checksVerified: true,
+        proofVerified: false,
+        diff: '+ export function UiCard({ title }: CardProps) { return <section>{title}</section> }',
+        walkthrough: '- VERIFIED: Build passes',
+        intent: {
+          goal: 'Redesign summary card component',
+          expectedPaths: ['src/components/UiCard.tsx', 'src/styles/tokens.css'],
+          acceptanceCriteria: ['Build passes', 'Playwright UI proof verified'],
+          authorTrust: 'silver',
+        },
+        summary: 'Hold: unit tests and build pass, waiting on Playwright browser proof completion.',
+      },
+      now - 1000 * 60 * 21,
+    ),
+    evaluateAgentChange(
+      {
+        id: 'pr-467',
+        prDisplayNumber: 467,
+        repoLabel: 'api-platform',
+        authorDisplay: 'Venkatesh K.',
+        elapsedSec: 149,
+        commitSha: 'd9e8f7a6',
+        reviewedSha: '11223344',
+        retryCount: 1,
+        title: 'Change arrives after verification',
+        author: 'ai-coder-bot',
+        branch: 'fix/retry-backoff',
+        files: ['src/lib/backoff.ts', 'src/lib/backoff.test.ts'],
+        additions: 19,
+        deletions: 6,
+        testsPassed: true,
+        buildPassed: true,
+        checkStatus: 'pass',
+        checksVerified: true,
+        proofVerified: true,
+        diff: '+ const maxDelayMs = 4000',
+        walkthrough: '- VERIFIED: Unit tests and build pass',
+        intent: {
+          goal: 'Tune retry backoff ceiling',
+          expectedPaths: ['src/lib/backoff.ts', 'src/lib/backoff.test.ts'],
+          acceptanceCriteria: ['Backoff tests pass on head SHA'],
+          authorTrust: 'silver',
+        },
+        summary: 'Hold / Re-verify: new commit pushed after prior proof; stale evidence invalidated.',
+      },
+      now - 1000 * 60 * 26,
+    ),
+    evaluateAgentChange(
+      {
+        id: 'pr-465',
+        prDisplayNumber: 465,
+        repoLabel: 'taskflow',
+        authorDisplay: 'Arun S.',
+        elapsedSec: 144,
+        commitSha: 'e1f2a3b4',
+        title: 'Add input validation to utility',
+        author: 'ai-coder-bot',
+        branch: 'feat/input-validation',
+        files: ['src/lib/validators.ts', 'src/lib/validators.test.ts'],
+        additions: 26,
+        deletions: 4,
+        testsPassed: true,
+        buildPassed: true,
+        checkStatus: 'pass',
+        checksVerified: true,
+        proofVerified: true,
+        diff: '+ if (value.trim().length === 0) return false',
+        walkthrough: '- VERIFIED: Vitest suite and build pass\n- VERIFIED: Only validators files changed',
+        intent: {
+          goal: 'Validate empty string input in utility',
+          expectedPaths: ['src/lib/validators.ts', 'src/lib/validators.test.ts'],
+          acceptanceCriteria: ['Empty input rejected cleanly'],
+          authorTrust: 'gold',
+        },
+        summary: 'All required checks passed; clean utility validation update auto-merged.',
+      },
+      now - 1000 * 60 * 32,
+    ),
+    evaluateAgentChange(
+      {
+        id: 'pr-463',
+        prDisplayNumber: 463,
+        repoLabel: 'api-platform',
+        authorDisplay: 'Priya K.',
+        elapsedSec: 198,
+        commitSha: 'a2b3c4d5',
+        title: 'Change request logging fields',
+        author: 'ai-coder-bot',
+        branch: 'chore/request-logging',
+        files: ['vercel.json', 'src/lib/logger.ts', 'src/lib/logger.test.ts'],
+        additions: 28,
+        deletions: 9,
+        testsPassed: true,
+        buildPassed: true,
+        checkStatus: 'pass',
+        checksVerified: true,
+        proofVerified: true,
+        diff: '+ console.log("request_id", reqId)',
+        walkthrough: '- VERIFIED: Vitest suite and build pass',
+        intent: {
+          goal: 'Standardize request logging fields',
+          expectedPaths: ['vercel.json', 'src/lib/logger.ts', 'src/lib/logger.test.ts'],
+          acceptanceCriteria: ['Logging tests pass', 'Reviewer verifies header config'],
+          authorTrust: 'silver',
+        },
+        summary: 'Touches config floor (45) with debug log warning; routed to Tier 2 human skim.',
+      },
+      now - 1000 * 60 * 40,
+    ),
+    evaluateAgentChange(
+      {
+        id: 'pr-460',
+        prDisplayNumber: 460,
+        repoLabel: 'ui-portal',
+        authorDisplay: 'Manoj K.',
+        elapsedSec: 118,
+        commitSha: 'f4e3d2c1',
+        title: 'Update color tokens and spacing',
+        author: 'ai-coder-bot',
+        branch: 'style/color-tokens',
+        files: ['src/styles/tokens.css'],
+        additions: 12,
+        deletions: 8,
+        testsPassed: true,
+        buildPassed: true,
+        checkStatus: 'pass',
+        checksVerified: true,
+        proofVerified: true,
+        diff: '+ --surface-elevated: #f8fafc;',
+        walkthrough: '- VERIFIED: Build and visual proof pass\n- VERIFIED: Only tokens.css changed',
+        intent: {
+          goal: 'Update semantic color tokens and spacing',
+          expectedPaths: ['src/styles/tokens.css'],
+          acceptanceCriteria: ['Visual regression proof passes'],
+          authorTrust: 'gold',
+        },
+        summary: 'Low-risk design token update with visual proof; Tier 0 auto-merged.',
+      },
+      now - 1000 * 60 * 52,
+    ),
+    evaluateAgentChange(
+      {
+        id: 'pr-458',
+        prDisplayNumber: 458,
+        repoLabel: 'taskflow',
+        authorDisplay: 'Nagaraj Y.',
+        elapsedSec: 176,
+        commitSha: '55667788',
+        title: 'Dependency version bump',
+        author: 'ai-coder-bot',
+        branch: 'chore/dep-bump',
+        files: ['package.json', 'package-lock.json'],
+        additions: 42,
+        deletions: 38,
+        testsPassed: true,
+        buildPassed: true,
+        checkStatus: 'pending',
+        checksVerified: true,
+        proofVerified: true,
+        diff: '+ "vite": "^6.0.6"',
+        walkthrough: '- VERIFIED: Build passes',
+        intent: {
+          goal: 'Patch minor dependency version',
+          expectedPaths: ['package.json', 'package-lock.json'],
+          acceptanceCriteria: ['Compatibility scan completes cleanly'],
+          authorTrust: 'silver',
+        },
+        summary: 'Hold: dependency compatibility and lockfile audit checks still in progress.',
+      },
+      now - 1000 * 60 * 65,
+    ),
+    evaluateAgentChange(
+      {
+        id: 'pr-455',
+        prDisplayNumber: 455,
+        repoLabel: 'api-platform',
+        authorDisplay: 'Venkatesh K.',
+        elapsedSec: 109,
+        commitSha: '99887766',
+        title: 'Modify authorization boundary',
+        author: 'ai-coder-bot',
+        branch: 'feat/authz-boundary',
+        files: ['api/authz.ts', 'src/lib/permissions.ts'],
+        additions: 54,
+        deletions: 16,
+        testsPassed: true,
+        buildPassed: true,
+        checkStatus: 'pass',
+        checksVerified: true,
+        proofVerified: true,
+        diff: '+ export function allowRole(role: string) { return role === "admin" }',
+        walkthrough: '- VERIFIED: Build and unit tests pass',
+        intent: {
+          goal: 'Update role authorization check',
+          expectedPaths: ['api/authz.ts', 'src/lib/permissions.ts'],
+          acceptanceCriteria: ['Authorization tests pass'],
+          authorTrust: 'silver',
+        },
+        summary: 'Blocked by sensitive-path auth/security hard floor (70) and API boundary policy.',
+      },
+      now - 1000 * 60 * 80,
     ),
   ]
 }
@@ -809,6 +1509,31 @@ export function seedStakeholderProject(): AgentChange[] {
       },
       now - 1000 * 60 * 2,
     ),
+    evaluateAgentChange(
+      {
+        id: 'shop-305',
+        commitSha: 'c0ffee05',
+        title: 'fix(api): validate checkout tax calculation query parameters',
+        author: 'review-agent[bot]',
+        branch: 'agent/shopflow-tax-api',
+        files: ['api/tax.ts', 'src/lib/tax.test.ts'],
+        additions: 24,
+        deletions: 8,
+        testsPassed: true,
+        buildPassed: true,
+        diff: '+ if (!Number.isFinite(subtotal)) throw new Error("Invalid subtotal")',
+        walkthrough: '- VERIFIED: Vitest suite and build pass',
+        intent: {
+          goal: 'Reject non-finite tax subtotal input',
+          expectedPaths: ['api/tax.ts', 'src/lib/tax.test.ts'],
+          acceptanceCriteria: ['Invalid subtotal returns an error'],
+          authorTrust: 'silver',
+        },
+        summary:
+          'ShopFlow Checkout: touches API boundary floor (65) with passing checks; full human review required.',
+      },
+      now - 1000 * 60 * 4,
+    ),
   ]
 }
 
@@ -822,7 +1547,8 @@ export function loadAgentChanges(): AgentChange[] {
     if (
       !Array.isArray(parsed) ||
       parsed.length === 0 ||
-      typeof parsed[0]?.review?.auditTier !== 'number'
+      typeof parsed[0]?.review?.auditTier !== 'number' ||
+      !Array.isArray(parsed[0]?.workflowTrace)
     ) {
       return seedAgentChanges()
     }
@@ -859,6 +1585,10 @@ export function applyModuleRiskBudget(
   const rollingScore = history
     .filter((item) => item.createdAt >= cutoff && item.files.some((f) => touchedModules.has(moduleKey(f))))
     .reduce((sum, item) => sum + item.review.score, 0)
+
+  if (change.status === 'checks-pending' || change.status === 'reverify' || change.status === 'rejected') {
+    return change
+  }
 
   if (rollingScore < MODULE_BUDGET_24H_LIMIT || change.review.auditTier >= 3) {
     return change
@@ -905,16 +1635,29 @@ export function applyModuleRiskBudget(
  */
 export function formatEvidencePackMarkdown(change: AgentChange): string {
   const { review } = change
+  const receipt = buildReviewReceipt(change)
+  const mergeReceipt = buildMergeReceipt(change)
   const reasons = review.factors.map((f) => `- **${f.label}** (+${f.points}): ${f.reason}`).join('\n')
   const claims =
     review.claims.length > 0
       ? review.claims.map((c) => `- [${c.status.toUpperCase()}] (${c.kind}) ${c.text}`).join('\n')
       : '- No `VERIFIED:` claims declared'
+  const stagesTrace = change.workflowTrace
+    .map((s) => `- **${s.id}. ${s.name}** [${s.status.toUpperCase()}] (${s.durationSec}s · SHA \`${s.sha}\`): ${s.output}`)
+    .join('\n')
 
   return [
     `## Audit Agent Evidence Pack — Tier ${review.auditTier} (\`${review.action}\`) · Risk ${review.score}/100`,
+    `- **Decision ID:** \`${mergeReceipt.decisionId}\``,
+    `- **Repository / PR:** ${change.repoLabel} · ${change.prDisplayNumber ? `#${change.prDisplayNumber}` : change.id}`,
+    `- **Data Origin:** ${change.isDemo ? 'Illustrative Demo / Seeded Record' : 'Live Synced Record'}`,
+    `- **Policy:** ${POLICY_VERSION}`,
     `- **PR:** ${change.title} (\`${change.branch}\`)`,
     `- **Commit SHA:** \`${change.commitSha ?? change.id}\``,
+    `- **Final Outcome:** \`${change.status}\` (${mergeReceipt.finalVerdict})`,
+    `- **Checks:** ${change.checkStatus ?? 'attested'} (${change.checksVerified === false ? 'unverified' : 'verified'})`,
+    `- **Proof Integrity:** ${change.proofVerified === false ? 'UNVERIFIED / MISSING' : 'VERIFIED (SHA-bound)'}`,
+    `- **Artifact Fingerprint:** \`${receipt.evidenceFingerprint}\` (${receipt.signatureStatus})`,
     `- **Intent Divergence:** ${Math.round(review.intentDivergence * 100)}%`,
     `- **Assertions Proven:** ${change.criteriaProven}/${change.criteriaTotal}`,
     '',
@@ -922,6 +1665,9 @@ export function formatEvidencePackMarkdown(change: AgentChange): string {
     `- **Code Review:** ${review.stages.codeReview.status.toUpperCase()} (${review.stages.codeReview.score}) — ${review.stages.codeReview.summary}`,
     `- **Architect:** ${review.stages.architect.status.toUpperCase()} (${review.stages.architect.score}) — ${review.stages.architect.summary}`,
     `- **Validation:** ${review.stages.validation.status.toUpperCase()} (${review.stages.validation.score}) — ${review.stages.validation.summary}`,
+    '',
+    '### 10-Stage Lifecycle Trace',
+    stagesTrace,
     '',
     '### Risk Factors',
     reasons,
@@ -931,22 +1677,24 @@ export function formatEvidencePackMarkdown(change: AgentChange): string {
   ].join('\n')
 }
 
-export interface SignedReviewReceipt {
-  receiptVersion: 'in-toto-v1'
+export interface ReviewReceipt {
+  receiptVersion: 'reviewagent-receipt-v1'
   policyVersion: string
+  signatureStatus: 'unsigned-fingerprint'
   commitSha: string
   score: number
   auditTier: AuditTier
   action: AuditAction
   verifierModels: string[]
-  evidenceSha256: string
+  evidenceFingerprint: string
   issuedAt: string
 }
 
 /**
- * Generate a deterministic SLSA/in-toto style signed review receipt for compliance.
+ * Generate a deterministic, unsigned receipt fingerprint for audit correlation.
+ * This is not a cryptographic signature; sign it externally for compliance use.
  */
-export function buildSignedReviewReceipt(change: AgentChange): SignedReviewReceipt {
+export function buildReviewReceipt(change: AgentChange): ReviewReceipt {
   const sha = (change.commitSha ?? change.id).slice(0, 8)
   const raw = `${sha}:${change.review.score}:${change.review.auditTier}:${change.files.join(',')}`
   let hash = 2166136261
@@ -956,14 +1704,132 @@ export function buildSignedReviewReceipt(change: AgentChange): SignedReviewRecei
   }
   const hex = (hash >>> 0).toString(16).padStart(8, '0')
   return {
-    receiptVersion: 'in-toto-v1',
-    policyVersion: 'policy.v1',
+    receiptVersion: 'reviewagent-receipt-v1',
+    policyVersion: POLICY_VERSION,
+    signatureStatus: 'unsigned-fingerprint',
     commitSha: sha,
     score: change.review.score,
     auditTier: change.review.auditTier,
     action: change.review.action,
     verifierModels: ['deterministic-floors-v1', 'code-review-v1', 'architect-v1'],
-    evidenceSha256: `${hex}9a4f2c8e1b0d7a3f5c9e1248`,
+    evidenceFingerprint: `${hex}9a4f2c8e1b0d7a3f5c9e1248`,
     issuedAt: change.mergedAt ?? new Date(change.createdAt).toISOString(),
+  }
+}
+
+/**
+ * Build the structured Merge / Decision Receipt matching Section 8.6 of the Reference Pack.
+ */
+export function buildMergeReceipt(change: AgentChange): MergeReceipt {
+  const sha = (change.commitSha ?? change.id).slice(0, 8)
+  const prNum = change.prDisplayNumber ? `PR${change.prDisplayNumber}` : change.id.toUpperCase()
+  const verdictMap: Record<AgentStatus, string> = {
+    'auto-merged': 'Auto-merged; low risk; all required gates passed',
+    'awaiting-human': 'Human review required; not merged automatically',
+    rejected: 'Blocked; hard-floor, security, or validation failure',
+    'checks-pending': 'Hold; required verification or proof pending',
+    reverify: 'Hold / Re-verify; stale or unverified check evidence',
+  }
+
+  return {
+    decisionId: `RA-2026-${prNum}-${sha.slice(0, 4).toUpperCase()}`,
+    prRef: `${change.prDisplayNumber ? `#${change.prDisplayNumber}` : change.id} · ${change.repoLabel}`,
+    approvedCommit: sha,
+    policyVersion: POLICY_VERSION,
+    finalVerdict: verdictMap[change.status],
+    verificationSummary: `Build=${change.buildPassed ? 'pass' : 'fail'}, Tests=${change.testsPassed ? 'pass' : 'fail'}, Checks=${change.checkStatus ?? 'attested'}, Proof=${change.proofVerified === false ? 'unverified' : 'verified'} on SHA ${sha}`,
+    mergeActor:
+      change.status === 'auto-merged'
+        ? change.mergedAt && change.review.decision === 'require-human'
+          ? 'Human reviewer override (authorized)'
+          : 'ReviewAgent service identity'
+        : 'None (no merge executed)',
+    timestamp: change.mergedAt ?? new Date(change.createdAt).toISOString(),
+    durationSec: change.elapsedSec,
+    evidenceRefs: [
+      `code-review:${change.review.stages.codeReview.status}`,
+      `architect:${change.review.stages.architect.status}`,
+      `validation:${change.review.stages.validation.status}`,
+      `risk:${change.review.score}/100`,
+      `receipt:${buildReviewReceipt(change).evidenceFingerprint.slice(0, 12)}`,
+    ],
+    idempotencyKey: `${change.repoLabel}#${change.prDisplayNumber ?? change.id}@${sha}`,
+    outcome:
+      change.status === 'auto-merged'
+        ? 'Merged (exact-SHA verified; duplicate-event safe)'
+        : 'Held / Not merged (fail-closed)',
+  }
+}
+
+export const AUDIT_EVENTS_STORAGE_KEY = 'reviewagent.audit.v1'
+
+export function createAuditEvent(params: {
+  actor: string
+  action: string
+  objectRef: string
+  before: string
+  after: string
+  reason: string
+  correlationId?: string
+  timestamp?: string
+}): AuditEvent {
+  const ts = params.timestamp ?? new Date().toISOString()
+  const rand = Math.random().toString(36).slice(2, 6).toUpperCase()
+  return {
+    eventId: `EVT-${Date.now().toString(36).toUpperCase()}-${rand}`,
+    actor: params.actor,
+    action: params.action,
+    objectRef: params.objectRef,
+    timestamp: ts,
+    before: params.before,
+    after: params.after,
+    reason: params.reason,
+    correlationId: params.correlationId ?? `CORR-${params.objectRef}`,
+  }
+}
+
+export function seedInitialAuditEvents(changes: AgentChange[]): AuditEvent[] {
+  return changes.slice(0, 8).map((change) =>
+    createAuditEvent({
+      actor: change.status === 'auto-merged' ? 'ReviewAgent Bot' : 'Policy Gate v1.1',
+      action:
+        change.status === 'auto-merged'
+          ? 'autonomous_merge'
+          : change.status === 'rejected'
+            ? 'policy_block'
+            : change.status === 'reverify'
+              ? 'sha_invalidate_reverify'
+              : change.status === 'checks-pending'
+                ? 'validation_hold'
+                : 'escalate_human_review',
+      objectRef: `${change.repoLabel}#${change.prDisplayNumber ?? change.id}`,
+      before: 'pending_evaluation',
+      after: change.status,
+      reason: change.summary,
+      correlationId: `SHA-${change.commitSha ?? change.id}`,
+      timestamp: new Date(change.createdAt).toISOString(),
+    }),
+  )
+}
+
+export function loadAuditEvents(changes: AgentChange[]): AuditEvent[] {
+  try {
+    const raw = localStorage.getItem(AUDIT_EVENTS_STORAGE_KEY)
+    if (!raw) return seedInitialAuditEvents(changes)
+    const parsed = JSON.parse(raw)
+    if (!Array.isArray(parsed) || parsed.length === 0) {
+      return seedInitialAuditEvents(changes)
+    }
+    return parsed
+  } catch {
+    return seedInitialAuditEvents(changes)
+  }
+}
+
+export function saveAuditEvents(events: AuditEvent[]): void {
+  try {
+    localStorage.setItem(AUDIT_EVENTS_STORAGE_KEY, JSON.stringify(events))
+  } catch {
+    // Ignore storage quota or private browsing errors.
   }
 }
