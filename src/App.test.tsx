@@ -206,4 +206,41 @@ describe('ReviewAgent', () => {
     await user.click(screen.getByRole('tab', { name: 'Reports & Audit' }))
     expect(screen.getByText('Verified API boundary tests and evidence pack.')).toBeInTheDocument()
   })
+
+  it('supports interactive KPI filters, stage drill-down, diff viewer, re-verify, and policy path tester', async () => {
+    const user = userEvent.setup()
+    render(<App />)
+
+    // AuditDetailPanel: Diff & Walkthrough toggle + mini-trace pill click + Re-verify
+    await user.click(screen.getByRole('button', { name: 'Show Diff & Walkthrough' }))
+    expect(screen.getByText('Diff Excerpt')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: '3. Code Review Agent' }))
+    expect(screen.getByText(/Stage 3: Code Review Agent/i)).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Re-verify' }))
+    await user.click(screen.getByRole('button', { name: 'Re-verify Exact SHA' }))
+    await user.click(screen.getByRole('button', { name: 'All' }))
+    await user.click(screen.getByText('Change arrives after verification'))
+    expect(screen.getByText(/Re-verified against head SHA/i)).toBeInTheDocument()
+
+    // Executive Dashboard: click KPI card to filter Recent Decisions
+    await user.click(screen.getByRole('tab', { name: 'Executive Dashboard' }))
+    await user.click(screen.getByRole('button', { name: /Blocked \(Observed\)/i }))
+    expect(screen.getByRole('heading', { name: /Recent Decisions \(3\)/i })).toBeInTheDocument()
+
+    // Workflow Monitor: click a stage card to inspect stage details
+    await user.click(screen.getByRole('tab', { name: 'Workflow Monitor' }))
+    await user.click(screen.getByRole('button', { name: /Stage 7/i }))
+    expect(screen.getByText(/Stage 7 Inspector: Policy Gate/i)).toBeInTheDocument()
+
+    // Governance & Policy: test a path against hard floors & toggle repo to Shadow Only
+    await user.click(screen.getByRole('tab', { name: 'Governance & Policy' }))
+    const pathInput = screen.getByLabelText('Test File Path Against Hard Floors')
+    await user.clear(pathInput)
+    await user.type(pathInput, 'vercel.json')
+    expect(screen.getByText(/Minimum Floor/i)).toHaveTextContent('45')
+
+    await user.click(screen.getAllByRole('button', { name: 'Active (Allowlisted)' })[0])
+    expect(screen.getByRole('button', { name: 'Shadow Only (Paused)' })).toBeInTheDocument()
+  })
 })

@@ -1007,6 +1007,76 @@ export function evaluateAgentChange(
   }
 }
 
+/**
+ * Re-run verification against the exact current commit SHA (clears stale-SHA reverify holds).
+ */
+export function reverifyChange(change: AgentChange, now = Date.now()): AgentChange {
+  const sha = change.commitSha ?? change.id.slice(0, 8)
+  const checksPass = change.buildPassed && change.testsPassed
+  return evaluateAgentChange(
+    {
+      ...change,
+      commitSha: sha,
+      reviewedSha: sha,
+      checkStatus: checksPass ? 'pass' : 'fail',
+      checksVerified: true,
+      proofVerified: checksPass,
+      retryCount: change.retryCount + 1,
+      summary: `Re-verified against head SHA ${sha} (attempt #${change.retryCount + 1}).`,
+    },
+    now,
+  )
+}
+
+/**
+ * Resolve a held `checks-pending` PR when CI checks and proof complete (pass or fail).
+ */
+export function completePendingChecks(
+  change: AgentChange,
+  passed: boolean,
+  now = Date.now(),
+): AgentChange {
+  const sha = change.commitSha ?? change.id.slice(0, 8)
+  return evaluateAgentChange(
+    {
+      ...change,
+      commitSha: sha,
+      reviewedSha: sha,
+      buildPassed: passed,
+      testsPassed: passed,
+      checkStatus: passed ? 'pass' : 'fail',
+      checksVerified: true,
+      proofVerified: passed,
+      retryCount: change.retryCount + 1,
+      summary: passed
+        ? `Pending checks & Playwright proof completed on SHA ${sha}.`
+        : `Pending checks failed on SHA ${sha}; merge blocked fail-closed.`,
+    },
+    now,
+  )
+}
+
+/**
+ * Test a file path against HARD_PATH_FLOORS without duplicating regex rules.
+ */
+export function inspectPathFloors(
+  filePath: string,
+): { label: string; floor: number; pattern: string; blocksAutoMerge: boolean } | null {
+  const trimmed = filePath.trim()
+  if (!trimmed) return null
+  for (const rule of HARD_PATH_FLOORS) {
+    if (rule.pattern.test(trimmed)) {
+      return {
+        label: rule.label,
+        floor: rule.floor,
+        pattern: rule.pattern.source,
+        blocksAutoMerge: rule.floor > LOW_RISK_THRESHOLD,
+      }
+    }
+  }
+  return null
+}
+
 export function seedAgentChanges(): AgentChange[] {
   const now = Date.now()
   return [

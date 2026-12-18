@@ -1,8 +1,10 @@
 import { useEffect, useState } from 'react'
 import {
+  completePendingChecks,
   createAuditEvent,
   loadAgentChanges,
   loadAuditEvents,
+  reverifyChange,
   saveAgentChanges,
   saveAuditEvents,
   seedAgentChanges,
@@ -27,6 +29,8 @@ export default function App() {
   const [view, setView] = useState<ViewMode>(() => viewFromPath(window.location.pathname))
   const [changes, setChanges] = useState<AgentChange[]>(() => loadAgentChanges())
   const [auditEvents, setAuditEvents] = useState<AuditEvent[]>(() => loadAuditEvents(changes))
+  const [shadowRepos, setShadowRepos] = useState<string[]>([])
+  const [rolloutPhase, setRolloutPhase] = useState<number>(1)
   const { theme, toggle: toggleTheme } = useTheme()
 
   useEffect(() => {
@@ -52,16 +56,106 @@ export default function App() {
   }
 
   function handleAddChange(change: AgentChange) {
-    setChanges((prev) => [change, ...prev])
+    const isShadow = shadowRepos.includes(change.repoLabel)
+    const effectiveChange: AgentChange =
+      isShadow && change.status === 'auto-merged'
+        ? {
+            ...change,
+            status: 'awaiting-human',
+            canaryStatus: 'none',
+            mergedAt: null,
+            summary: `${change.summary} [Shadow-only repo: held for human sign-off]`,
+          }
+        : change
+
+    setChanges((prev) => [effectiveChange, ...prev])
     setAuditEvents((prev) => [
       createAuditEvent({
-        actor: change.isDemo ? 'ReviewAgent Evaluator' : 'GitHub Sync',
+        actor: effectiveChange.isDemo ? 'ReviewAgent Evaluator' : 'GitHub Sync',
         action: 'change_evaluated',
-        objectRef: `${change.repoLabel}#${change.prDisplayNumber ?? change.id}`,
+        objectRef: `${effectiveChange.repoLabel}#${effectiveChange.prDisplayNumber ?? effectiveChange.id}`,
         before: 'submitted',
-        after: change.status,
-        reason: `Risk ${change.review.score}/100 (Tier ${change.review.auditTier}): ${change.summary}`,
-        correlationId: `SHA-${change.commitSha ?? change.id}`,
+        after: effectiveChange.status,
+        reason: `Risk ${effectiveChange.review.score}/100 (Tier ${effectiveChange.review.auditTier}): ${effectiveChange.summary}`,
+        correlationId: `SHA-${effectiveChange.commitSha ?? effectiveChange.id}`,
+      }),
+      ...prev,
+    ])
+  }
+
+  function handleReverifyChange(id: string) {
+    const target = changes.find((item) => item.id === id)
+    if (!target) return
+    const updated = reverifyChange(target)
+    setChanges((prev) => prev.map((item) => (item.id === id ? updated : item)))
+    setAuditEvents((prev) => [
+      createAuditEvent({
+        actor: 'Validation Agent',
+        action: 'reverified_sha',
+        objectRef: `${updated.repoLabel}#${updated.prDisplayNumber ?? updated.id}`,
+        before: target.status,
+        after: updated.status,
+        reason: `Re-verified evidence against head SHA ${updated.commitSha} (attempt #${updated.retryCount}).`,
+        correlationId: `SHA-${updated.commitSha ?? updated.id}`,
+      }),
+      ...prev,
+    ])
+  }
+
+  function handleCompleteChecks(id: string, passed: boolean) {
+    const target = changes.find((item) => item.id === id)
+    if (!target) return
+    const updated = completePendingChecks(target, passed)
+    setChanges((prev) => prev.map((item) => (item.id === id ? updated : item)))
+    setAuditEvents((prev) => [
+      createAuditEvent({
+        actor: 'Validation Runner',
+        action: 'checks_completed',
+        objectRef: `${updated.repoLabel}#${updated.prDisplayNumber ?? updated.id}`,
+        before: target.status,
+        after: updated.status,
+        reason: passed
+          ? `Pending CI checks and Playwright proof completed cleanly on SHA ${updated.commitSha}.`
+          : `Pending CI checks failed on SHA ${updated.commitSha}; blocked fail-closed.`,
+        correlationId: `SHA-${updated.commitSha ?? updated.id}`,
+      }),
+      ...prev,
+    ])
+  }
+
+  function handleToggleShadowRepo(repo: string) {
+    const willBeShadow = !shadowRepos.includes(repo)
+    setShadowRepos((prev) =>
+      willBeShadow ? [...prev, repo] : prev.filter((item) => item !== repo),
+    )
+    setAuditEvents((prev) => [
+      createAuditEvent({
+        actor: 'Nagaraj Y. (Platform Admin)',
+        action: 'repo_allowlist_toggled',
+        objectRef: repo,
+        before: willBeShadow ? 'allowlisted' : 'shadow_only',
+        after: willBeShadow ? 'shadow_only' : 'allowlisted',
+        reason: willBeShadow
+          ? `Switched ${repo} to Shadow Only; autonomous merges paused.`
+          : `Re-enabled ${repo} in repository allowlist.`,
+        correlationId: `GOV-${repo}`,
+      }),
+      ...prev,
+    ])
+  }
+
+  function handleChangeRolloutPhase(phase: number) {
+    const prevPhase = rolloutPhase
+    setRolloutPhase(phase)
+    setAuditEvents((prev) => [
+      createAuditEvent({
+        actor: 'Nagaraj Y. (Platform Admin)',
+        action: 'rollout_phase_changed',
+        objectRef: 'governance/rollout',
+        before: `phase_${prevPhase}`,
+        after: `phase_${phase}`,
+        reason: `Switched active rollout stage from Phase ${prevPhase} to Phase ${phase}.`,
+        correlationId: `GOV-PHASE-${phase}`,
       }),
       ...prev,
     ])
@@ -196,8 +290,14 @@ export default function App() {
           <AgentConsole
             changes={changes}
             auditEvents={auditEvents}
+            shadowRepos={shadowRepos}
+            rolloutPhase={rolloutPhase}
             onAddChange={handleAddChange}
             onResolveChange={handleResolveChange}
+            onReverifyChange={handleReverifyChange}
+            onCompleteChecks={handleCompleteChecks}
+            onToggleShadowRepo={handleToggleShadowRepo}
+            onChangeRolloutPhase={handleChangeRolloutPhase}
             onLoadShowcase={handleLoadStakeholderProject}
             onResetDemoPack={handleResetDemoPack}
           />

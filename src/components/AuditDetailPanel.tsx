@@ -20,6 +20,8 @@ interface AuditDetailPanelProps {
     nextStatus: 'auto-merged' | 'rejected',
     meta?: ResolutionMeta,
   ) => void | Promise<void>
+  onReverifyChange?: (id: string) => void
+  onCompleteChecks?: (id: string, passed: boolean) => void
 }
 
 function verdictCopy(change: AgentChange): { label: string; detail: string; tone: string } {
@@ -33,7 +35,8 @@ function verdictCopy(change: AgentChange): { label: string; detail: string; tone
   if (change.status === 'reverify') {
     return {
       label: `RE-VERIFY · Tier ${change.review.auditTier}`,
-      detail: 'Check status is unknown or unverified for the reviewed SHA; merge is held until evidence is re-verified.',
+      detail:
+        'Check status is unknown or unverified for the reviewed SHA; merge is held until evidence is re-verified.',
       tone: 'medium',
     }
   }
@@ -70,8 +73,14 @@ function verdictCopy(change: AgentChange): { label: string; detail: string; tone
       }
 }
 
-export function AuditDetailPanel({ change, onResolveChange }: AuditDetailPanelProps) {
+export function AuditDetailPanel({
+  change,
+  onResolveChange,
+  onReverifyChange,
+  onCompleteChecks,
+}: AuditDetailPanelProps) {
   const [copied, setCopied] = useState(false)
+  const [receiptCopied, setReceiptCopied] = useState(false)
   const [actionError, setActionError] = useState<string | null>(null)
   const [actionNote, setActionNote] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
@@ -79,14 +88,20 @@ export function AuditDetailPanel({ change, onResolveChange }: AuditDetailPanelPr
   const [reviewReason, setReviewReason] = useState(
     'Reviewed evidence pack, risk factors, and verification proof.',
   )
+  const [activeTraceStageId, setActiveTraceStageId] = useState<number | null>(null)
+  const [showDiff, setShowDiff] = useState(false)
+
   const verdict = verdictCopy(change)
   const receipt = buildReviewReceipt(change)
   const mergeReceipt = buildMergeReceipt(change)
   const isLiveGitHubPr = Boolean(change.repo && change.prNumber && !change.isDemo)
+  const selectedTraceStage =
+    change.workflowTrace.find((s) => s.id === activeTraceStageId) ?? null
 
   useEffect(() => {
     setActionError(null)
     setActionNote(null)
+    setActiveTraceStageId(null)
   }, [change.id])
 
   async function handleResolve(nextStatus: 'auto-merged' | 'rejected') {
@@ -144,6 +159,17 @@ export function AuditDetailPanel({ change, onResolveChange }: AuditDetailPanelPr
     const markdown = formatEvidencePackMarkdown(change)
     const slug = change.prDisplayNumber ? `pr-${change.prDisplayNumber}` : change.id
     downloadReportFile(`evidence-pack-${slug}.md`, markdown, 'text/markdown')
+  }
+
+  async function handleCopyReceipt() {
+    const payload = JSON.stringify({ mergeReceipt, reviewReceipt: receipt }, null, 2)
+    try {
+      await navigator.clipboard.writeText(payload)
+    } catch {
+      // Clipboard may be unavailable in restricted/test environments.
+    }
+    setReceiptCopied(true)
+    setTimeout(() => setReceiptCopied(false), 2500)
   }
 
   return (
@@ -235,6 +261,52 @@ export function AuditDetailPanel({ change, onResolveChange }: AuditDetailPanelPr
           </div>
         ))}
       </div>
+
+      {onReverifyChange && change.status === 'reverify' && (
+        <div className="agent-human-actions">
+          <span>Evidence stale or SHA mismatch — fail-closed hold:</span>
+          <div className="agent-human-buttons">
+            <button
+              type="button"
+              className="button button-primary"
+              onClick={() => {
+                onReverifyChange(change.id)
+                setActionNote('Re-verified validation & proof against current head SHA.')
+              }}
+            >
+              Re-verify Exact SHA
+            </button>
+          </div>
+        </div>
+      )}
+
+      {onCompleteChecks && change.status === 'checks-pending' && (
+        <div className="agent-human-actions">
+          <span>Pending CI checks / Playwright proof:</span>
+          <div className="agent-human-buttons">
+            <button
+              type="button"
+              className="button button-primary"
+              onClick={() => {
+                onCompleteChecks(change.id, true)
+                setActionNote('Pending checks & proof completed as passing.')
+              }}
+            >
+              Complete Checks (Pass)
+            </button>
+            <button
+              type="button"
+              className="button button-secondary"
+              onClick={() => {
+                onCompleteChecks(change.id, false)
+                setActionNote('Pending checks completed with failure; blocked fail-closed.')
+              }}
+            >
+              Simulate Check Fail
+            </button>
+          </div>
+        </div>
+      )}
 
       {onResolveChange && change.status === 'auto-merged' && change.canaryStatus === 'watching' && (
         <div className="agent-human-actions">
@@ -344,6 +416,33 @@ export function AuditDetailPanel({ change, onResolveChange }: AuditDetailPanelPr
         </div>
       )}
 
+      <div className="policy-eval-card" aria-label="Diff and Walkthrough Inspector">
+        <div className="policy-eval-head">
+          <h4>Code Diff &amp; Author Walkthrough</h4>
+          <button
+            type="button"
+            className="button button-secondary button-xs"
+            onClick={() => setShowDiff((prev) => !prev)}
+          >
+            {showDiff ? 'Hide Diff & Walkthrough' : 'Show Diff & Walkthrough'}
+          </button>
+        </div>
+        {showDiff && (
+          <div className="diff-walkthrough-box">
+            <div>
+              <strong>Diff Excerpt</strong>
+              <pre className="report-preview-pre">{change.diff || 'No diff captured.'}</pre>
+            </div>
+            <div>
+              <strong>Walkthrough Claims</strong>
+              <pre className="report-preview-pre">
+                {change.walkthrough || 'No walkthrough notes provided.'}
+              </pre>
+            </div>
+          </div>
+        )}
+      </div>
+
       <div className="policy-eval-card" aria-label="Policy Evaluation">
         <div className="policy-eval-head">
           <h4>Policy Gate Evaluation ({receipt.policyVersion})</h4>
@@ -362,7 +461,9 @@ export function AuditDetailPanel({ change, onResolveChange }: AuditDetailPanelPr
           </div>
           <div className="policy-check-row">
             <span>Security &amp; Injection Rules</span>
-            <strong className={change.review.stages.codeReview.status === 'block' ? 'text-danger' : 'text-ok'}>
+            <strong
+              className={change.review.stages.codeReview.status === 'block' ? 'text-danger' : 'text-ok'}
+            >
               {change.review.stages.codeReview.status === 'block' ? 'Blocked' : 'Passed'}
             </strong>
           </div>
@@ -394,26 +495,57 @@ export function AuditDetailPanel({ change, onResolveChange }: AuditDetailPanelPr
       </div>
 
       <div className="agent-factors">
-        <h4>10-Stage Lifecycle Trace ({change.currentStage})</h4>
-        <div className="mini-trace-strip" aria-label="Lifecycle trace summary">
-          {change.workflowTrace.map((stage) => (
-            <span
-              key={stage.id}
-              className={`mini-trace-pill workflow-badge-${stage.status}`}
-              title={`${stage.id}. ${stage.name}: ${stage.output}`}
-            >
-              {stage.id}. {stage.name}
-            </span>
-          ))}
+        <div className="policy-eval-head">
+          <h4>10-Stage Lifecycle Trace ({change.currentStage})</h4>
+          <span className="demo-data-badge">Click stage to inspect</span>
         </div>
+        <div className="mini-trace-strip" aria-label="Lifecycle trace summary">
+          {change.workflowTrace.map((stage) => {
+            const isSelected = activeTraceStageId === stage.id
+            return (
+              <button
+                key={stage.id}
+                type="button"
+                className={`mini-trace-pill mini-trace-btn workflow-badge-${stage.status} ${isSelected ? 'is-selected' : ''}`}
+                aria-pressed={isSelected}
+                onClick={() =>
+                  setActiveTraceStageId((prev) => (prev === stage.id ? null : stage.id))
+                }
+              >
+                {stage.id}. {stage.name}
+              </button>
+            )
+          })}
+        </div>
+        {selectedTraceStage && (
+          <div className="mini-trace-detail">
+            <strong>
+              Stage {selectedTraceStage.id}: {selectedTraceStage.name} ({selectedTraceStage.status.toUpperCase()})
+            </strong>
+            <p>
+              Gate: {selectedTraceStage.gate} · SHA <code>{selectedTraceStage.sha}</code> ·{' '}
+              {selectedTraceStage.durationSec}s
+            </p>
+            <p>{selectedTraceStage.output}</p>
+          </div>
+        )}
       </div>
 
       <VideoProofPlayer change={change} />
 
       <div className="merge-receipt-card" aria-label="Autonomous Merge Receipt">
         <div className="policy-eval-head">
-          <h4>Merge / Decision Receipt</h4>
-          <code>{mergeReceipt.decisionId}</code>
+          <div>
+            <h4>Merge / Decision Receipt</h4>
+            <code>{mergeReceipt.decisionId}</code>
+          </div>
+          <button
+            type="button"
+            className="button button-secondary button-xs"
+            onClick={handleCopyReceipt}
+          >
+            {receiptCopied ? 'Copied Receipt JSON' : 'Copy Receipt JSON'}
+          </button>
         </div>
         <dl className="merge-receipt-grid">
           <div>

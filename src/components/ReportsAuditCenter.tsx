@@ -12,32 +12,49 @@ interface ReportsAuditCenterProps {
   changes: AgentChange[]
   auditEvents: AuditEvent[]
   initialSelectedId?: string
+  onInspectChange?: (id: string) => void
 }
 
 export function ReportsAuditCenter({
   changes,
   auditEvents,
   initialSelectedId,
+  onInspectChange,
 }: ReportsAuditCenterProps) {
   const [selectedId, setSelectedId] = useState<string>(initialSelectedId || changes[0]?.id || '')
   const [previewTitle, setPreviewTitle] = useState<string | null>(null)
   const [previewContent, setPreviewContent] = useState<string>('')
+  const [previewCopied, setPreviewCopied] = useState(false)
   const [eventQuery, setEventQuery] = useState('')
+  const [actionFilter, setActionFilter] = useState<string>('all')
   const [downloadNote, setDownloadNote] = useState<string | null>(null)
 
   const active = changes.find((c) => c.id === selectedId) ?? changes[0]
 
+  const actionTypes = useMemo(
+    () => ['all', ...Array.from(new Set(auditEvents.map((e) => e.action)))],
+    [auditEvents],
+  )
+
   const filteredEvents = useMemo(() => {
     const q = eventQuery.trim().toLowerCase()
-    if (!q) return auditEvents
-    return auditEvents.filter(
-      (evt) =>
+    return auditEvents.filter((evt) => {
+      if (actionFilter !== 'all' && evt.action !== actionFilter) return false
+      if (!q) return true
+      return (
         evt.objectRef.toLowerCase().includes(q) ||
         evt.actor.toLowerCase().includes(q) ||
         evt.action.toLowerCase().includes(q) ||
-        evt.reason.toLowerCase().includes(q),
+        evt.reason.toLowerCase().includes(q)
+      )
+    })
+  }, [actionFilter, auditEvents, eventQuery])
+
+  function findChangeForRef(objectRef: string): AgentChange | undefined {
+    return changes.find(
+      (c) => `${c.repoLabel}#${c.prDisplayNumber ?? c.id}` === objectRef,
     )
-  }, [auditEvents, eventQuery])
+  }
 
   function handleDownload(kind: ReportKind) {
     if (!active) return
@@ -52,6 +69,7 @@ export function ReportsAuditCenter({
     )
     setPreviewTitle(`${desc.title} (${filename})`)
     setPreviewContent(content)
+    setPreviewCopied(false)
     setDownloadNote(`Generated and downloaded ${filename}`)
   }
 
@@ -59,8 +77,21 @@ export function ReportsAuditCenter({
     if (!active) return
     const desc = REPORT_CATALOG.find((r) => r.kind === kind)!
     const content = generateReportContent(kind, active, auditEvents)
-    setPreviewTitle(`${desc.title} — ${active.prDisplayNumber ? `#${active.prDisplayNumber}` : active.id}`)
+    setPreviewTitle(
+      `${desc.title} — ${active.prDisplayNumber ? `#${active.prDisplayNumber}` : active.id}`,
+    )
     setPreviewContent(content)
+    setPreviewCopied(false)
+  }
+
+  async function handleCopyPreview() {
+    try {
+      await navigator.clipboard.writeText(previewContent)
+    } catch {
+      // Clipboard may be unavailable in restricted/test environments.
+    }
+    setPreviewCopied(true)
+    setTimeout(() => setPreviewCopied(false), 2500)
   }
 
   function handleDownloadSafetyReport() {
@@ -69,7 +100,15 @@ export function ReportsAuditCenter({
     downloadReportFile(filename, content, 'text/markdown')
     setPreviewTitle(`Human Override & Executive Safety Report (${filename})`)
     setPreviewContent(content)
+    setPreviewCopied(false)
     setDownloadNote(`Generated and downloaded ${filename}`)
+  }
+
+  function handleExportAuditLog() {
+    const filename = 'reviewagent-audit-events.json'
+    const payload = JSON.stringify(filteredEvents, null, 2)
+    downloadReportFile(filename, payload, 'application/json')
+    setDownloadNote(`Exported ${filteredEvents.length} audit event(s) to ${filename}`)
   }
 
   return (
@@ -155,13 +194,22 @@ export function ReportsAuditCenter({
         <section className="exec-panel" aria-label="Report Preview">
           <div className="exec-panel-head">
             <h3>Preview: {previewTitle}</h3>
-            <button
-              type="button"
-              className="button button-secondary button-xs"
-              onClick={() => setPreviewTitle(null)}
-            >
-              Close Preview
-            </button>
+            <div className="exec-banner-controls">
+              <button
+                type="button"
+                className="button button-secondary button-xs"
+                onClick={handleCopyPreview}
+              >
+                {previewCopied ? 'Copied Preview' : 'Copy Report'}
+              </button>
+              <button
+                type="button"
+                className="button button-secondary button-xs"
+                onClick={() => setPreviewTitle(null)}
+              >
+                Close Preview
+              </button>
+            </div>
           </div>
           <pre className="report-preview-pre">{previewContent}</pre>
         </section>
@@ -213,6 +261,7 @@ export function ReportsAuditCenter({
                         downloadReportFile(`evidence-pack-${prSlug}.md`, content, 'text/markdown')
                         setPreviewTitle(`Evidence Pack (${prSlug})`)
                         setPreviewContent(content)
+                        setPreviewCopied(false)
                         setDownloadNote(`Downloaded evidence-pack-${prSlug}.md`)
                       }}
                     >
@@ -231,17 +280,39 @@ export function ReportsAuditCenter({
           <div>
             <h3>Audit Event Trail ({filteredEvents.length})</h3>
             <span className="exec-panel-sub">
-              Records intake, policy blocks, SHA invalidations, human overrides, and canary reversions
+              Filter by action type or search; click a PR reference to jump directly to its audit
+              detail
             </span>
           </div>
-          <input
-            type="search"
-            className="audit-filter-input"
-            placeholder="Filter events by PR, actor, action, reason…"
-            value={eventQuery}
-            onChange={(e) => setEventQuery(e.target.value)}
-            aria-label="Filter audit events"
-          />
+          <div className="exec-banner-controls">
+            <input
+              type="search"
+              className="audit-filter-input"
+              placeholder="Filter events by PR, actor, action, reason…"
+              value={eventQuery}
+              onChange={(e) => setEventQuery(e.target.value)}
+              aria-label="Filter audit events"
+            />
+            <button
+              type="button"
+              className="button button-secondary button-xs"
+              onClick={handleExportAuditLog}
+            >
+              Export Audit JSON
+            </button>
+          </div>
+        </div>
+        <div className="agent-filters" role="group" aria-label="Filter audit events by action">
+          {actionTypes.map((action) => (
+            <button
+              key={action}
+              type="button"
+              className={`demo-tab ${actionFilter === action ? 'is-active' : ''}`}
+              onClick={() => setActionFilter(action)}
+            >
+              {action === 'all' ? 'All Actions' : action}
+            </button>
+          ))}
         </div>
         <div className="exec-table-wrap">
           <table className="exec-table">
@@ -257,25 +328,40 @@ export function ReportsAuditCenter({
               </tr>
             </thead>
             <tbody>
-              {filteredEvents.map((evt) => (
-                <tr key={evt.eventId}>
-                  <td>
-                    <code>{evt.eventId}</code>
-                  </td>
-                  <td>{evt.actor}</td>
-                  <td>
-                    <code>{evt.action}</code>
-                  </td>
-                  <td>{evt.objectRef}</td>
-                  <td>
-                    <code>
-                      {evt.before} → {evt.after}
-                    </code>
-                  </td>
-                  <td className="exec-table-title">{evt.reason}</td>
-                  <td>{evt.timestamp.slice(0, 19).replace('T', ' ')}</td>
-                </tr>
-              ))}
+              {filteredEvents.map((evt) => {
+                const linkedChange = findChangeForRef(evt.objectRef)
+                return (
+                  <tr key={evt.eventId}>
+                    <td>
+                      <code>{evt.eventId}</code>
+                    </td>
+                    <td>{evt.actor}</td>
+                    <td>
+                      <code>{evt.action}</code>
+                    </td>
+                    <td>
+                      {onInspectChange && linkedChange ? (
+                        <button
+                          type="button"
+                          className="link-button"
+                          onClick={() => onInspectChange(linkedChange.id)}
+                        >
+                          {evt.objectRef}
+                        </button>
+                      ) : (
+                        evt.objectRef
+                      )}
+                    </td>
+                    <td>
+                      <code>
+                        {evt.before} → {evt.after}
+                      </code>
+                    </td>
+                    <td className="exec-table-title">{evt.reason}</td>
+                    <td>{evt.timestamp.slice(0, 19).replace('T', ' ')}</td>
+                  </tr>
+                )
+              })}
             </tbody>
           </table>
         </div>

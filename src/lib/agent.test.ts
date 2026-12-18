@@ -5,9 +5,12 @@ import {
   applyModuleRiskBudget,
   buildMergeReceipt,
   buildReviewReceipt,
+  completePendingChecks,
   createAuditEvent,
   evaluateAgentChange,
   formatEvidencePackMarkdown,
+  inspectPathFloors,
+  reverifyChange,
   runArchitectAgent,
   runCodeReviewAgent,
   runValidationAgent,
@@ -332,5 +335,34 @@ describe('evaluateAgentChange', () => {
     expect(evt.eventId).toMatch(/^EVT-/)
     expect(evt.actor).toBe('Reviewer')
     expect(evt.reason).toBe('Missing coverage')
+  })
+
+  it('re-verifies stale SHA changes, completes pending checks, and inspects path floors', () => {
+    const stale = evaluateAgentChange({
+      ...baseChange,
+      commitSha: 'd9e8f7a6',
+      reviewedSha: '11223344',
+    })
+    expect(stale.status).toBe('reverify')
+
+    const reverified = reverifyChange(stale)
+    expect(reverified.status).toBe('auto-merged')
+    expect(reverified.retryCount).toBe(stale.retryCount + 1)
+    expect(reverified.workflowTrace[4].status).toBe('completed')
+
+    const pending = evaluateAgentChange({
+      ...baseChange,
+      checkStatus: 'pending',
+      proofVerified: false,
+    })
+    expect(pending.status).toBe('checks-pending')
+
+    const passed = completePendingChecks(pending, true)
+    expect(passed.status).toBe('auto-merged')
+    const failed = completePendingChecks(pending, false)
+    expect(failed.status).toBe('rejected')
+
+    expect(inspectPathFloors('api/authz.ts')?.floor).toBe(70)
+    expect(inspectPathFloors('src/styles.css')).toBeNull()
   })
 })

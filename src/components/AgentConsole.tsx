@@ -20,12 +20,18 @@ import { IconClose, IconPlus, IconSearch } from './icons'
 interface AgentConsoleProps {
   changes: AgentChange[]
   auditEvents: AuditEvent[]
+  shadowRepos?: string[]
+  rolloutPhase?: number
   onAddChange: (change: AgentChange) => void
   onResolveChange: (
     id: string,
     nextStatus: 'auto-merged' | 'rejected',
     meta?: ResolutionMeta,
   ) => void | Promise<void>
+  onReverifyChange?: (id: string) => void
+  onCompleteChecks?: (id: string, passed: boolean) => void
+  onToggleShadowRepo?: (repo: string) => void
+  onChangeRolloutPhase?: (phase: number) => void
   onLoadShowcase: () => void
   onResetDemoPack: () => void
 }
@@ -118,8 +124,14 @@ const QUICK_SCENARIOS: Array<{ label: string; input: Omit<AgentChangeInput, 'id'
 export function AgentConsole({
   changes,
   auditEvents,
+  shadowRepos = [],
+  rolloutPhase = 1,
   onAddChange,
   onResolveChange,
+  onReverifyChange,
+  onCompleteChecks,
+  onToggleShadowRepo,
+  onChangeRolloutPhase,
   onLoadShowcase,
   onResetDemoPack,
 }: AgentConsoleProps) {
@@ -386,6 +398,15 @@ export function AgentConsole({
             setTierFilter('all')
             setWorkspaceTab('queue')
           }}
+          onOpenFilteredQueue={({ status, tier }) => {
+            setFilter(status ?? 'all')
+            setTierFilter(tier ?? 'all')
+            setRepoFilter('all')
+            setQuery('')
+            setWorkspaceTab('queue')
+          }}
+          onReverifyChange={onReverifyChange}
+          onCompleteChecks={onCompleteChecks}
         />
       )}
 
@@ -400,6 +421,8 @@ export function AgentConsole({
             setTierFilter('all')
             setWorkspaceTab('queue')
           }}
+          onReverifyChange={onReverifyChange}
+          onCompleteChecks={onCompleteChecks}
         />
       )}
 
@@ -408,10 +431,39 @@ export function AgentConsole({
           changes={changes}
           auditEvents={auditEvents}
           initialSelectedId={selected?.id}
+          onInspectChange={(id) => {
+            setSelectedId(id)
+            setFilter('all')
+            setRepoFilter('all')
+            setTierFilter('all')
+            setWorkspaceTab('queue')
+          }}
         />
       )}
 
-      {workspaceTab === 'governance' && <GovernancePanel changes={changes} />}
+      {workspaceTab === 'governance' && (
+        <GovernancePanel
+          changes={changes}
+          shadowRepos={shadowRepos}
+          onToggleShadowRepo={onToggleShadowRepo}
+          rolloutPhase={rolloutPhase}
+          onChangeRolloutPhase={onChangeRolloutPhase}
+          onFilterQueueByRepo={(repo) => {
+            setRepoFilter(repo)
+            setFilter('all')
+            setTierFilter('all')
+            setQuery('')
+            setWorkspaceTab('queue')
+          }}
+          onFilterQueueByQuery={(q) => {
+            setQuery(q)
+            setFilter('all')
+            setRepoFilter('all')
+            setTierFilter('all')
+            setWorkspaceTab('queue')
+          }}
+        />
+      )}
 
       {workspaceTab === 'queue' && (
         <>
@@ -728,7 +780,12 @@ export function AgentConsole({
             ))}
           </div>
 
-          <AuditDetailPanel change={selected} onResolveChange={onResolveChange} />
+          <AuditDetailPanel
+            change={selected}
+            onResolveChange={onResolveChange}
+            onReverifyChange={onReverifyChange}
+            onCompleteChecks={onCompleteChecks}
+          />
         </div>
       ) : (
         <div className="demo-callout">
